@@ -16,6 +16,7 @@ import {
 } from "../../utils/output";
 import { printData } from "../../utils/verbosity";
 import { usageError } from "../../utils/exit-codes";
+import { parseTrueFalse } from "../../utils/validation";
 
 const REMOVABLE_FIELDS: readonly UserPatchRemovableField[] = ["Editor_Execution_DataSources", "Editor_Execution_Core"];
 
@@ -44,7 +45,7 @@ function toEpochMs(iso?: string): number | undefined {
  *
  * Available subcommands:
  * - me: Get current authenticated user information
- * - update: Update current user's profile (role, industry, preferences)
+ * - update: Update current user's profile (role, industry, sharing of anonymized compiled code, preferences)
  * - logs: Fetch activity logs for the current user
  * - logout-all: Invalidate all sessions for a specific user
  *
@@ -54,6 +55,7 @@ function toEpochMs(iso?: string): number | undefined {
  * ```
  * signaloid-cli users me
  * signaloid-cli users update --pref Editor_Theme=dark --role engineering
+ * signaloid-cli users update --share-anonymized-ir true
  * signaloid-cli users logs --from 2025-01-01T00:00:00Z --to 2025-12-31T23:59:59Z
  * signaloid-cli users logout-all --user-id user-123
  * ```
@@ -127,7 +129,7 @@ export default function users(program: Command) {
 			}
 		});
 
-	// signaloid-cli users update [--pref Key=Value ...] [--role r] [--industry i] [--payload-file file.json]
+	// signaloid-cli users update [--pref Key=Value ...] [--role r] [--industry i] [--share-anonymized-ir true|false] [--payload-file file.json]
 	cmd.command("update")
 		.description("Update current user profile and preferences")
 		.option(
@@ -147,14 +149,26 @@ export default function users(program: Command) {
 		.addOption(new Option("--clear-role", "Clear your role"))
 		.addOption(new Option("--clear-industry", "Clear your industry"))
 		.option("--payload-file <json>", "JSON file with Preferences object")
+		.option(
+			"--share-anonymized-ir <true|false>",
+			"Share anonymized compiled code with us (true or false, users without an organization only)",
+		)
 		.option("--format <type>", "Output format: table|json", "json")
 		.action(async (opts) => {
+			const shareAnonymizedIR =
+				opts.shareAnonymizedIr === undefined ? undefined : parseTrueFalse(opts.shareAnonymizedIr);
+			if (opts.shareAnonymizedIr !== undefined && shareAnonymizedIR === undefined) {
+				return usageError("--share-anonymized-ir takes true or false.");
+			}
 			const profile: Record<string, unknown> = {};
 			if (opts.role !== undefined || opts.clearRole) {
 				profile.Role = opts.clearRole ? null : opts.role;
 			}
 			if (opts.industry !== undefined || opts.clearIndustry) {
 				profile.Industry = opts.clearIndustry ? null : opts.industry;
+			}
+			if (shareAnonymizedIR !== undefined) {
+				profile.ShareAnonymizedIR = { Enabled: shareAnonymizedIR };
 			}
 			const prefPairs: [string, string][] = [];
 			for (const kv of opts.pref as string[]) {
@@ -169,7 +183,7 @@ export default function users(program: Command) {
 			const removeFields = opts.remove as UserPatchRemovableField[];
 			if (!hasPrefInput && Object.keys(profile).length === 0 && removeFields.length === 0) {
 				usageError(
-					"At least one option must be provided: --pref, --remove, --role, --industry, --clear-role, --clear-industry or --payload-file.",
+					"At least one option must be provided: --pref, --remove, --role, --industry, --clear-role, --clear-industry, --share-anonymized-ir or --payload-file.",
 				);
 				return;
 			}

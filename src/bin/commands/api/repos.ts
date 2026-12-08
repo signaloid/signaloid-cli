@@ -18,6 +18,7 @@ import { makeClient } from "../../utils/sdk";
 import { createSpinner } from "../../utils/spinner";
 import { printData, printError } from "../../utils/verbosity";
 import { EXIT_CODES } from "../../utils/exit-codes";
+import { warnIfDeprecatingCore } from "../../utils/core-deprecation";
 
 /**
  * Registers the 'repos' command and subcommands for managing code repositories.
@@ -229,6 +230,7 @@ export default function repos(program: Command) {
 
 				const res = await client.repositories.connect(payload as any);
 				spinner.succeed(res.message || "Repository connected");
+				if (payload.Core) await warnIfDeprecatingCore(client, payload.Core);
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Failed to create repository");
@@ -309,6 +311,7 @@ export default function repos(program: Command) {
 					} as any,
 				);
 				spinner.succeed(res.message || "Repository updated");
+				if (typeof opts.coreId === "string") await warnIfDeprecatingCore(client, opts.coreId);
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Failed to update repository");

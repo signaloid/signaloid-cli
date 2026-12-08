@@ -498,7 +498,7 @@ signaloid-cli cores create --name <name> --class <class> [--precision <n>] [--me
 | `--class <class>` | Core class: `C0Pro` \| `r7i` \| `C0-microSD` \| `C0-microSD-plus` \| `C0-SD` |
 | `--precision <n>` | Precision (integer). Required except for the `r7i` class and the `Bypass` microarchitecture, whose precision is always `0`. Leave it out for them, or pass `0`. |
 | `--memory <n>` | Deprecated and optional. The Signaloid Cloud Compute Engine sets the memory size from the core class. |
-| `--microarchitecture <arch>` | `Athens` \| `Rome` \| `Bypass` \| `Reference` \| `Jupiter` \| `Mercury` \| `Europa` \| `Native`. `Jupiter`, `Mercury` and `Europa` are for the `C0Pro` class only, and the Free tier does not include `Mercury` or `Europa`. The `r7i` class takes only `Native`, and `Native` works with no other class. |
+| `--microarchitecture <arch>` | `Athens` \| `Rome` \| `Bypass` \| `Reference` \| `Jupiter` \| `Mercury` \| `Europa` \| `Native`. `Jupiter`, `Mercury` and `Europa` are for the `C0Pro` class only, and the Free tier does not include `Mercury` or `Europa`. The `r7i` class takes only `Native`, and `Native` works with no other class. `Athens` will be deprecated soon. We recommend `Rome` instead. |
 | `--dependency-tracking <mode>` | `None` \| `Basic` \| `Advanced`. Required except for the `r7i` class and the `Bypass` microarchitecture, whose dependency tracking is always `None`. Leave it out for them, or pass `None`. |
 
 #### `cores update`
@@ -876,6 +876,21 @@ signaloid-cli organizations create --name <name> [--dedicated-instance <name>]
 |--------|-------------|
 | `--name <name>` | Organization name |
 | `--dedicated-instance <name>` | Dedicated instance name (optional) |
+
+#### `organizations update`
+
+Update the specified organization. Only Owners can update an organization. Pass at least one option to update.
+
+```
+signaloid-cli organizations update --org-id <id> [--name <name>] [--share-anonymized-ir <true|false>] [--format <table|json>]
+```
+
+| Option | Description |
+|--------|-------------|
+| `--org-id <id>` | Organization ID |
+| `--name <name>` | New organization name |
+| `--share-anonymized-ir <true\|false>` | Share anonymized compiled code with us. Members of the organization follow this setting. |
+| `--format <table\|json>` | Output format (default: `json`) |
 
 #### `organizations users list`
 
@@ -1275,7 +1290,7 @@ signaloid-cli users me [--format <table|json>]
 Update the current user's profile and preferences.
 
 ```
-signaloid-cli users update [--pref <key=value>]... [--role <role>] [--industry <industry>] [--payload-file <json>] [--format <table|json>]
+signaloid-cli users update [--pref <key=value>]... [--role <role>] [--industry <industry>] [--share-anonymized-ir <true|false>] [--payload-file <json>] [--format <table|json>]
 ```
 
 | Option | Description |
@@ -1285,6 +1300,7 @@ signaloid-cli users update [--pref <key=value>]... [--role <role>] [--industry <
 | `--industry <industry>` | Set your industry |
 | `--clear-role` | Clear your role |
 | `--clear-industry` | Clear your industry |
+| `--share-anonymized-ir <true\|false>` | Share anonymized compiled code with us. Only for users without an organization. Members of an organization follow the organization's setting. |
 | `--payload-file <json>` | JSON file with a Preferences object to merge |
 | `--format <table\|json>` | Output format (default: `json`) |
 

@@ -592,6 +592,84 @@ describe("cores CLI", () => {
 		);
 	});
 
+	it("create on Athens warns on stderr and keeps stdout to the core JSON", async () => {
+		mockCoresAPI.create.mockResolvedValueOnce(storedPro);
+		const program = makeProgram();
+		await program.parseAsync([
+			"node",
+			"x",
+			"cores",
+			"create",
+			"--name",
+			"MyCore",
+			"--class",
+			"C0Pro",
+			"--precision",
+			"32",
+			"--microarchitecture",
+			"Athens",
+			"--dependency-tracking",
+			"Basic",
+		]);
+		expect(process.exitCode).toBeUndefined();
+		expect(errorSpy.mock.calls.flat().join(" ")).toContain("Athens");
+		expect(JSON.parse(logs.join("\n"))).toEqual(storedPro);
+	});
+
+	it("create on Rome does not warn about Athens", async () => {
+		const program = makeProgram();
+		await program.parseAsync([
+			"node",
+			"x",
+			"cores",
+			"create",
+			"--name",
+			"MyCore",
+			"--class",
+			"C0Pro",
+			"--precision",
+			"32",
+			"--microarchitecture",
+			"Rome",
+			"--dependency-tracking",
+			"Basic",
+		]);
+		expect(mockCoresAPI.create).toHaveBeenCalledWith(expect.objectContaining({ Microarchitecture: "Rome" }));
+		expect(errorSpy.mock.calls.flat().join(" ")).not.toContain("Athens");
+	});
+
+	it("update of an Athens core that stays on Athens warns on stderr", async () => {
+		mockCoresAPI.getOne.mockResolvedValueOnce(storedPro);
+		const program = makeProgram();
+		await program.parseAsync(["node", "x", "cores", "update", "--core-id", "core-8", "--name", "Renamed"]);
+		expect(process.exitCode).toBeUndefined();
+		expect(mockCoresAPI.update).toHaveBeenCalledWith(
+			"core-8",
+			expect.objectContaining({ Microarchitecture: "Athens" }),
+		);
+		expect(errorSpy.mock.calls.flat().join(" ")).toContain("Athens");
+	});
+
+	it("update of an Athens core to Rome does not warn about Athens", async () => {
+		mockCoresAPI.getOne.mockResolvedValueOnce(storedPro);
+		const program = makeProgram();
+		await program.parseAsync([
+			"node",
+			"x",
+			"cores",
+			"update",
+			"--core-id",
+			"core-8",
+			"--microarchitecture",
+			"Rome",
+		]);
+		expect(mockCoresAPI.update).toHaveBeenCalledWith(
+			"core-8",
+			expect.objectContaining({ Microarchitecture: "Rome" }),
+		);
+		expect(errorSpy.mock.calls.flat().join(" ")).not.toContain("Athens");
+	});
+
 	it("update of a stored r7i core without --class still refuses a non-zero --precision", async () => {
 		mockCoresAPI.getOne.mockResolvedValueOnce(storedNative);
 		const program = makeProgram();

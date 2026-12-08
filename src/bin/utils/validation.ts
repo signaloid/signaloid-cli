@@ -157,6 +157,17 @@ export function parsePositiveInt(value: string): number {
 	return n;
 }
 
+/**
+ * Reads a true or false option value, ignoring case. Returns undefined for anything else, so the
+ * caller can report a usage error with exit code 2, which a Commander parser cannot do.
+ */
+export function parseTrueFalse(value: string): boolean | undefined {
+	const normalized = value.toLowerCase();
+	if (normalized === "true") return true;
+	if (normalized === "false") return false;
+	return undefined;
+}
+
 /** The longest a Task or Build may run, in seconds (8 hours). The API refuses a longer limit. */
 const MAX_DURATION_SECONDS = 28800;
 

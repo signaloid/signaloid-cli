@@ -22,7 +22,8 @@ import { handleCliError } from "../../utils/error-handler";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
 import { printData } from "../../utils/verbosity";
 import { MAX_DURATION_HELP, parseMaxDuration, parsePositiveInt } from "../../utils/validation";
-import { describeFinalStatus } from "../../utils/stop-reason";
+import { describeFinalStatus, INTERNAL_ERROR_STOP_REASON } from "../../utils/stop-reason";
+import { suggestAnonymizedIRSharing } from "../../utils/anonymized-ir-sharing";
 import { EXIT_CODES } from "../../utils/exit-codes";
 
 const TERMINAL_TASK_STATES = new Set(["completed", "cancelled", "stopped"]);
@@ -319,9 +320,9 @@ export default function tasks(program: Command) {
 					timeoutSec: opts.timeout,
 				});
 				const final = String(status || "").toLowerCase();
-				spinner.succeed(
-					`Task finished: ${await describeFinalStatus(status, () => client.tasks.getOne(taskId))}`,
-				);
+				const finalStatus = await describeFinalStatus(status, () => client.tasks.getOne(taskId));
+				spinner.succeed(`Task finished: ${finalStatus.description}`);
+				if (finalStatus.reason === INTERNAL_ERROR_STOP_REASON) await suggestAnonymizedIRSharing(client);
 				process.exit(TERMINAL_TASK_STATES.has(final) && final === "completed" ? 0 : 1);
 			} catch (e: any) {
 				spinner.fail("Failed to watch task");

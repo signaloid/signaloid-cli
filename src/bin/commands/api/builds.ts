@@ -29,8 +29,10 @@ import { handleCliError } from "../../utils/error-handler";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
 import { printData } from "../../utils/verbosity";
 import { MAX_DURATION_HELP, parseMaxDuration, parsePositiveInt } from "../../utils/validation";
-import { describeFinalStatus } from "../../utils/stop-reason";
+import { describeFinalStatus, INTERNAL_ERROR_STOP_REASON } from "../../utils/stop-reason";
+import { suggestAnonymizedIRSharing } from "../../utils/anonymized-ir-sharing";
 import { usageError } from "../../utils/exit-codes";
+import { warnIfDeprecatingCore } from "../../utils/core-deprecation";
 
 const TERMINAL_BUILD_STATES = new Set(["completed", "cancelled", "stopped"]);
 const WATCH_POLL_INTERVAL_MS = 3000;
@@ -232,6 +234,7 @@ export default function builds(program: Command) {
 
 				const res = await client.builds.createFromSourceCode(payload, discoverVars);
 				spinner.succeed(res.message || "Build created");
+				if (opts.coreId) await warnIfDeprecatingCore(client, opts.coreId);
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Build creation failed");
@@ -341,9 +344,9 @@ export default function builds(program: Command) {
 				const client = makeClient(await loadConfig());
 				const status = await waitForBuildStatus(client, buildId, opts.timeout ?? 60, spinner);
 				const final = String(status || "").toLowerCase();
-				spinner.succeed(
-					`Build finished: ${await describeFinalStatus(status, () => client.builds.getOne(buildId))}`,
-				);
+				const finalStatus = await describeFinalStatus(status, () => client.builds.getOne(buildId));
+				spinner.succeed(`Build finished: ${finalStatus.description}`);
+				if (finalStatus.reason === INTERNAL_ERROR_STOP_REASON) await suggestAnonymizedIRSharing(client);
 				process.exit(TERMINAL_BUILD_STATES.has(final) && final === "completed" ? 0 : 1);
 			} catch (e: any) {
 				spinner.fail("Failed while waiting for build");
@@ -430,6 +433,7 @@ export default function builds(program: Command) {
 				);
 
 				spinner.succeed(res.message || "Build created");
+				if (opts.coreId) await warnIfDeprecatingCore(client, opts.coreId);
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Repo build failed");
