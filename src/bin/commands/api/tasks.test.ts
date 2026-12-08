@@ -47,16 +47,20 @@ jest.mock("../../utils/sdk", () => {
 		deleteOne: jest.fn().mockResolvedValue({ message: "Task deleted successfully." }),
 		waitForTask: jest.fn().mockResolvedValue("completed"),
 	};
+	const users = { me: jest.fn().mockResolvedValue({ UserID: "u-1" }) };
+	const organizations = { get: jest.fn() };
 	return {
 		__esModule: true,
-		makeClient: jest.fn().mockReturnValue({ tasks }),
+		makeClient: jest.fn().mockReturnValue({ tasks, users, organizations }),
 		mockTasksAPI: tasks,
+		mockUsersAPI: users,
 	};
 });
 
+import { stripVTControlCharacters } from "node:util";
 import tasksCmd from "./tasks";
 import { paginationBlock } from "../../test-utils/pagination";
-const { mockTasksAPI } = jest.requireMock("../../utils/sdk");
+const { mockTasksAPI, mockUsersAPI } = jest.requireMock("../../utils/sdk");
 
 const logs: string[] = [];
 jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
@@ -281,6 +285,36 @@ describe("tasks CLI", () => {
 		const program = makeProgram();
 		await expect(program.parseAsync(["node", "x", "tasks", "watch", "--task-id", "t-10"])).rejects.toThrow(/EXIT/);
 		expect(mockSucceed).toHaveBeenCalledWith("Task finished: Stopped (ErrMaxDurationExceeded)");
+		expect(exitCode).toBe(1);
+	});
+
+	it("watch suggests turning on code sharing when a task stops with ErrInternal and sharing is off", async () => {
+		mockTasksAPI.waitForTask.mockResolvedValueOnce("Stopped");
+		mockTasksAPI.getOne.mockResolvedValueOnce({
+			TaskID: "t-11",
+			StatusTransitions: [{ Status: "Stopped", Timestamp: 1, Message: "ErrInternal: Something went wrong." }],
+		});
+		const program = makeProgram();
+		await expect(program.parseAsync(["node", "x", "tasks", "watch", "--task-id", "t-11"])).rejects.toThrow(/EXIT/);
+		const stderr = jest
+			.mocked(console.error)
+			.mock.calls.map((args) => stripVTControlCharacters(args.map(String).join(" ")))
+			.join("\n");
+		expect(stderr).toContain("signaloid-cli users update --share-anonymized-ir true");
+		expect(exitCode).toBe(1);
+	});
+
+	it("watch does not look up the sharing setting when a task stops for a reason other than ErrInternal", async () => {
+		mockTasksAPI.waitForTask.mockResolvedValueOnce("Stopped");
+		mockTasksAPI.getOne.mockResolvedValueOnce({
+			TaskID: "t-12",
+			StatusTransitions: [
+				{ Status: "Stopped", Timestamp: 1, Message: "ErrMaxDurationExceeded: Your program ran..." },
+			],
+		});
+		const program = makeProgram();
+		await expect(program.parseAsync(["node", "x", "tasks", "watch", "--task-id", "t-12"])).rejects.toThrow(/EXIT/);
+		expect(mockUsersAPI.me).not.toHaveBeenCalled();
 		expect(exitCode).toBe(1);
 	});
 

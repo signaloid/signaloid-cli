@@ -1,5 +1,6 @@
 import repos from "./repos";
 import { Command } from "commander";
+import { coreDetails } from "../../test-utils/core-details";
 
 // Mock dependencies
 jest.mock("../../utils/config");
@@ -251,6 +252,47 @@ describe("repos commands", () => {
 			expect(optionNames).toContain("--to");
 			expect(optionNames).toContain("--start-key");
 			expect(optionNames).toContain("--count");
+		});
+	});
+
+	describe("--core-id of an Athens core", () => {
+		const repositories = { connect: jest.fn(), update: jest.fn() };
+		const cores = { getOne: jest.fn() };
+
+		beforeEach(() => {
+			const { makeClient } = jest.requireMock("../../utils/sdk");
+			makeClient.mockReturnValue({ repositories, cores });
+			repositories.connect.mockResolvedValue({ RepositoryID: "r1" });
+			repositories.update.mockResolvedValue({ RepositoryID: "r1" });
+			cores.getOne.mockResolvedValue(coreDetails("Athens"));
+			repos(program);
+			program.exitOverride();
+			program.configureOutput({ writeOut() {}, writeErr() {} });
+		});
+
+		it("connect warns on stderr and still connects the repository", async () => {
+			const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+			await program.parseAsync([
+				"node",
+				"x",
+				"repos",
+				"connect",
+				"--url",
+				"https://github.com/signaloid/example",
+				"--core-id",
+				"core-a",
+			]);
+			expect(cores.getOne).toHaveBeenCalledWith("core-a");
+			expect(errorSpy.mock.calls.flat().join(" ")).toContain("Athens");
+			expect(repositories.connect).toHaveBeenCalledWith(expect.objectContaining({ Core: "core-a" }));
+		});
+
+		it("update warns on stderr and still updates the repository", async () => {
+			const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+			await program.parseAsync(["node", "x", "repos", "update", "--repo-id", "r1", "--core-id", "core-a"]);
+			expect(cores.getOne).toHaveBeenCalledWith("core-a");
+			expect(errorSpy.mock.calls.flat().join(" ")).toContain("Athens");
+			expect(repositories.update).toHaveBeenCalledWith("r1", { Core: "core-a" }, { remove: undefined });
 		});
 	});
 });

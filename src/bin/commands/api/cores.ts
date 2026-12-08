@@ -23,6 +23,7 @@ import { handleCliError } from "../../utils/error-handler";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
 import { printData, printError } from "../../utils/verbosity";
 import { EXIT_CODES, usageError } from "../../utils/exit-codes";
+import { warnIfDeprecatingMicroarchitecture } from "../../utils/core-deprecation";
 
 // Keyed by the SDK types, so the compiler flags a class or mode the SDK adds and these lack.
 const CORE_CLASSES = Object.keys({
@@ -163,7 +164,7 @@ function wholeNumber(value: string): number {
  * ```
  * signaloid-cli cores list --default
  * signaloid-cli cores get --core-id core-123
- * signaloid-cli cores create --name MyCore --class C0Pro --precision 32 --microarchitecture Athens --dependency-tracking Basic
+ * signaloid-cli cores create --name MyCore --class C0Pro --precision 32 --microarchitecture Rome --dependency-tracking Basic
  * signaloid-cli cores update --core-id core-123 --name UpdatedCore
  * ```
  */
@@ -258,7 +259,7 @@ export default function cores(program: Command) {
 			}
 		});
 
-	// signaloid-cli cores create --name MyCore --class C0Pro --precision 32 --microarchitecture Athens --dependency-tracking Basic
+	// signaloid-cli cores create --name MyCore --class C0Pro --precision 32 --microarchitecture Rome --dependency-tracking Basic
 	cmd.command("create")
 		.description("Create a new custom core configuration")
 		.requiredOption("--name <str>", "Name")
@@ -319,6 +320,7 @@ export default function cores(program: Command) {
 				const res = await client.cores.create(payload);
 				spinner.succeed(res.message || "Core created");
 				warnMemoryIgnored(opts.memory, res.MemorySize);
+				warnIfDeprecatingMicroarchitecture(opts.microarchitecture);
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Failed to create core");
@@ -447,6 +449,7 @@ export default function cores(program: Command) {
 				const res = await client.cores.update(id, patch);
 				spinner.succeed(res.message || "Core updated");
 				warnMemoryIgnored(opts.memory);
+				warnIfDeprecatingMicroarchitecture(microarchitecture);
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Failed to update core");

@@ -108,6 +108,22 @@ export function errorMessageOf(e: any): string {
 	return text ? unwrapErrorMessage(text) : "An error occurred";
 }
 
+/** Suggests the command that turns on anonymized code sharing for the organization, or else for the user. */
+export function printAnonymizedIRSharingTip(organizationId?: string): void {
+	const lines = organizationId
+		? [
+				"To help us reproduce failures like this one, an organization owner can turn on anonymized code sharing:",
+				"",
+				`  signaloid-cli organizations update --org-id ${organizationId} --share-anonymized-ir true`,
+			]
+		: [
+				"To help us reproduce failures like this one, turn on anonymized code sharing:",
+				"",
+				"  signaloid-cli users update --share-anonymized-ir true",
+			];
+	printTip(chalk.yellow(["", ...lines, ""].join("\n")));
+}
+
 export async function handleCliError(e: any, context?: string): Promise<never> {
 	const code = errorCodeOf(e);
 

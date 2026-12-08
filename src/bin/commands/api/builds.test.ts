@@ -53,16 +53,23 @@ jest.mock("../../utils/sdk", () => {
 		listTasks: jest.fn().mockResolvedValue({ Tasks: [], Count: 0 }),
 		getBinary: jest.fn().mockResolvedValue({ url: "https://example.com/binary" }),
 	};
+	const cores = { getOne: jest.fn() };
+	const users = { me: jest.fn().mockResolvedValue({ UserID: "u-1" }) };
+	const organizations = { get: jest.fn() };
 	return {
 		__esModule: true,
-		makeClient: jest.fn().mockReturnValue({ builds }),
+		makeClient: jest.fn().mockReturnValue({ builds, cores, users, organizations }),
 		mockBuildsAPI: builds,
+		mockCoresAPI: cores,
+		mockUsersAPI: users,
 	};
 });
 
+import { stripVTControlCharacters } from "node:util";
 import buildsCmd from "./builds";
 import { paginationBlock } from "../../test-utils/pagination";
-const { mockBuildsAPI } = jest.requireMock("../../utils/sdk");
+import { coreDetails } from "../../test-utils/core-details";
+const { mockBuildsAPI, mockCoresAPI, mockUsersAPI } = jest.requireMock("../../utils/sdk");
 const { writeBinary } = jest.requireMock("../../utils/fsx");
 
 const origFetch = global.fetch;
@@ -77,7 +84,7 @@ const logs: string[] = [];
 jest.spyOn(console, "log").mockImplementation((...args: any[]) => {
 	logs.push(args[0] != null ? String(args[0]) : "");
 });
-jest.spyOn(console, "error").mockImplementation(() => {});
+const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
 let exitCode: number | undefined;
 jest.spyOn(process, "exit").mockImplementation(((code?: number) => {
 	exitCode = code as number;
@@ -97,6 +104,7 @@ describe("builds CLI", () => {
 		jest.clearAllMocks();
 		logs.length = 0;
 		exitCode = undefined;
+		mockCoresAPI.getOne.mockResolvedValue(coreDetails("Rome"));
 	});
 
 	it("list with no filters", async () => {
@@ -220,6 +228,63 @@ describe("builds CLI", () => {
 		);
 	});
 
+	describe("create:source with --core-id", () => {
+		const createSource = (...args: string[]) =>
+			makeProgram().parseAsync([
+				"node",
+				"x",
+				"builds",
+				"create:source",
+				"--file",
+				"main.c",
+				"--lang",
+				"C",
+				...args,
+			]);
+
+		beforeEach(() => {
+			mockReadFile.mockResolvedValueOnce("int main(){}");
+		});
+
+		it("warns on stderr for an Athens core and still creates the build", async () => {
+			mockCoresAPI.getOne.mockResolvedValueOnce(coreDetails("Athens"));
+			await createSource("--core-id", "core-a");
+			expect(mockCoresAPI.getOne).toHaveBeenCalledWith("core-a");
+			expect(errorSpy.mock.calls.flat().join(" ")).toContain("Athens");
+			expect(mockBuildsAPI.createFromSourceCode).toHaveBeenCalledWith(
+				expect.objectContaining({ CoreID: "core-a" }),
+				undefined,
+			);
+			expect(process.exitCode).toBeUndefined();
+		});
+
+		it("does not warn about Athens for a Rome core", async () => {
+			mockCoresAPI.getOne.mockResolvedValueOnce(coreDetails("Rome"));
+			await createSource("--core-id", "core-r");
+			expect(mockCoresAPI.getOne).toHaveBeenCalledWith("core-r");
+			expect(errorSpy.mock.calls.flat().join(" ")).not.toContain("Athens");
+			expect(mockBuildsAPI.createFromSourceCode).toHaveBeenCalled();
+		});
+
+		it("prints nothing and still creates the build when the core cannot be fetched", async () => {
+			mockCoresAPI.getOne.mockRejectedValueOnce(new Error("Network Error"));
+			await createSource("--core-id", "core-a");
+			expect(mockCoresAPI.getOne).toHaveBeenCalledWith("core-a");
+			expect(errorSpy).not.toHaveBeenCalled();
+			expect(mockBuildsAPI.createFromSourceCode).toHaveBeenCalledWith(
+				expect.objectContaining({ CoreID: "core-a" }),
+				undefined,
+			);
+			expect(process.exitCode).toBeUndefined();
+		});
+
+		it("fetches no core without --core-id", async () => {
+			await createSource();
+			expect(mockCoresAPI.getOne).not.toHaveBeenCalled();
+			expect(mockBuildsAPI.createFromSourceCode).toHaveBeenCalled();
+		});
+	});
+
 	it("status", async () => {
 		const program = makeProgram();
 		await program.parseAsync(["node", "x", "builds", "status", "--build-id", "b-1"]);
@@ -330,6 +395,39 @@ describe("builds CLI", () => {
 			/EXIT/,
 		);
 		expect(mockBuildsAPI.getOne).toHaveBeenCalledWith("b-6s");
+		expect(exitCode).toBe(1);
+	});
+
+	it("watch suggests turning on code sharing when a build stops with ErrInternal and sharing is off", async () => {
+		mockBuildsAPI.waitForBuild.mockResolvedValueOnce("Stopped");
+		mockBuildsAPI.getOne.mockResolvedValueOnce({
+			BuildID: "b-6i",
+			StatusTransitions: [{ Status: "Stopped", Timestamp: 1, Message: "ErrInternal: Something went wrong." }],
+		});
+		const program = makeProgram();
+		await expect(program.parseAsync(["node", "x", "builds", "watch", "--build-id", "b-6i"])).rejects.toThrow(
+			/EXIT/,
+		);
+		const stderr = errorSpy.mock.calls
+			.map((args) => stripVTControlCharacters(args.map(String).join(" ")))
+			.join("\n");
+		expect(stderr).toContain("signaloid-cli users update --share-anonymized-ir true");
+		expect(exitCode).toBe(1);
+	});
+
+	it("watch does not look up the sharing setting when a build stops for a reason other than ErrInternal", async () => {
+		mockBuildsAPI.waitForBuild.mockResolvedValueOnce("Stopped");
+		mockBuildsAPI.getOne.mockResolvedValueOnce({
+			BuildID: "b-6j",
+			StatusTransitions: [
+				{ Status: "Stopped", Timestamp: 1, Message: "ErrMaxDurationExceeded: Your program ran..." },
+			],
+		});
+		const program = makeProgram();
+		await expect(program.parseAsync(["node", "x", "builds", "watch", "--build-id", "b-6j"])).rejects.toThrow(
+			/EXIT/,
+		);
+		expect(mockUsersAPI.me).not.toHaveBeenCalled();
 		expect(exitCode).toBe(1);
 	});
 
@@ -480,6 +578,15 @@ describe("builds CLI", () => {
 			{ CoreID: "core-9", Arguments: "--foo" },
 			true,
 		);
+	});
+
+	it("create:repo warns on stderr for an Athens --core-id and still creates the build", async () => {
+		mockCoresAPI.getOne.mockResolvedValueOnce(coreDetails("Athens"));
+		const program = makeProgram();
+		await program.parseAsync(["node", "x", "builds", "create:repo", "--repo-id", "r_127", "--core-id", "core-a"]);
+		expect(mockCoresAPI.getOne).toHaveBeenCalledWith("core-a");
+		expect(errorSpy.mock.calls.flat().join(" ")).toContain("Athens");
+		expect(mockBuildsAPI.createFromRepository).toHaveBeenCalledWith("r_127", { CoreID: "core-a" }, false);
 	});
 
 	it("create:repo sends --max-duration as MaxDurationSeconds", async () => {

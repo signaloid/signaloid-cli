@@ -191,6 +191,23 @@ describe("users CLI", () => {
 		expect(mockUsersAPI.update).not.toHaveBeenCalled();
 	});
 
+	it("update --share-anonymized-ir sends only the sharing setting, without resending preferences", async () => {
+		mockUsersAPI.me.mockResolvedValueOnce({ UserID: "u-1", Preferences: { Editor_Theme: "dark" } });
+		const program = makeProgram();
+		await program.parseAsync(["node", "x", "users", "update", "--share-anonymized-ir", "true"]);
+		expect(mockUsersAPI.update).toHaveBeenCalledWith("u-1", { ShareAnonymizedIR: { Enabled: true } });
+	});
+
+	it("update --share-anonymized-ir shows the API's error and exits 3 when the API refuses, as for an organization member", async () => {
+		mockUsersAPI.update.mockRejectedValueOnce({ status: 403, message: "Forbidden" });
+		const program = makeProgram();
+		await expect(
+			program.parseAsync(["node", "x", "users", "update", "--share-anonymized-ir", "false"]),
+		).rejects.toThrow(/EXIT/);
+		expect(console.error).toHaveBeenCalledWith("Forbidden");
+		expect(exitCode).toBe(3);
+	});
+
 	it("update exits on error", async () => {
 		mockUsersAPI.update.mockRejectedValueOnce(new Error("fail"));
 		const program = makeProgram();

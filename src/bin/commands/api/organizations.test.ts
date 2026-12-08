@@ -14,7 +14,7 @@ jest.mock("ora", () => ({
 }));
 
 jest.mock("../../utils/sdk", () => {
-	const organizations = { listUsers: jest.fn() };
+	const organizations = { listUsers: jest.fn(), update: jest.fn() };
 	return {
 		__esModule: true,
 		makeClient: jest.fn().mockReturnValue({ organizations }),
@@ -89,5 +89,70 @@ describe("organizations users list", () => {
 		await expect(run("--status", "Removed")).rejects.toThrow(/Allowed choices are Active, Pending/);
 		await expect(run("--start-key", "usr_1")).rejects.toThrow(/unknown option/);
 		expect(mockOrganizationsAPI.listUsers).not.toHaveBeenCalled();
+	});
+});
+
+describe("organizations update", () => {
+	const runUpdate = async (...args: string[]) => {
+		const program = new Command();
+		program.exitOverride();
+		program.configureOutput({ writeOut() {}, writeErr() {} });
+		organizationsCmd(program);
+		await program.parseAsync(["node", "x", "organizations", "update", "--org-id", ORG_ID, ...args]);
+	};
+
+	beforeEach(() => {
+		jest.clearAllMocks();
+		process.exitCode = undefined;
+	});
+
+	it("sends the new name and prints the updated organization", async () => {
+		const updated = { OrganizationID: ORG_ID, Name: "Acme Research" };
+		mockOrganizationsAPI.update.mockResolvedValueOnce(updated);
+		await runUpdate("--name", "Acme Research");
+		expect(mockOrganizationsAPI.update).toHaveBeenCalledWith(ORG_ID, { Name: "Acme Research" });
+		const log = jest.mocked(console.log);
+		expect(JSON.parse(log.mock.calls[log.mock.calls.length - 1][0])).toEqual(updated);
+	});
+
+	it("is a usage error without a field to update, names both flags, and does not call the API", async () => {
+		await runUpdate();
+		expect(process.exitCode).toBe(2);
+		expect(console.error).toHaveBeenCalledWith("Provide --name or --share-anonymized-ir.");
+		expect(mockOrganizationsAPI.update).not.toHaveBeenCalled();
+		process.exitCode = undefined;
+	});
+
+	it.each([
+		["true", true],
+		["false", false],
+	])("sends --share-anonymized-ir %s as ShareAnonymizedIR.Enabled", async (value, enabled) => {
+		mockOrganizationsAPI.update.mockResolvedValueOnce({ OrganizationID: ORG_ID });
+		await runUpdate("--share-anonymized-ir", value);
+		expect(mockOrganizationsAPI.update).toHaveBeenCalledWith(ORG_ID, { ShareAnonymizedIR: { Enabled: enabled } });
+	});
+
+	it("sends the name and the sharing setting together", async () => {
+		mockOrganizationsAPI.update.mockResolvedValueOnce({ OrganizationID: ORG_ID });
+		await runUpdate("--name", "Acme Research", "--share-anonymized-ir", "false");
+		expect(mockOrganizationsAPI.update).toHaveBeenCalledWith(ORG_ID, {
+			Name: "Acme Research",
+			ShareAnonymizedIR: { Enabled: false },
+		});
+	});
+
+	it("is a usage error for a --share-anonymized-ir value other than true or false", async () => {
+		await runUpdate("--share-anonymized-ir", "yes");
+		expect(process.exitCode).toBe(2);
+		expect(console.error).toHaveBeenCalledWith("--share-anonymized-ir takes true or false.");
+		expect(mockOrganizationsAPI.update).not.toHaveBeenCalled();
+		process.exitCode = undefined;
+	});
+
+	it("shows the API's error and exits 3 when the API refuses, as for a Member", async () => {
+		mockOrganizationsAPI.update.mockRejectedValueOnce({ status: 403, message: "Forbidden" });
+		await expect(runUpdate("--name", "Acme Research")).rejects.toThrow(/EXIT/);
+		expect(console.error).toHaveBeenCalledWith("Forbidden");
+		expect(process.exit).toHaveBeenCalledWith(3);
 	});
 });

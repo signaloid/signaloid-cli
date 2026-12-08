@@ -1,4 +1,5 @@
 import { Command, Option } from "commander";
+import type { UpdateOrganizationRequest } from "@signaloid/scce-sdk";
 import { createSpinner } from "../../utils/spinner";
 import { loadConfig } from "../../utils/config";
 import { makeClient } from "../../utils/sdk";
@@ -14,6 +15,8 @@ import {
 	printListing,
 } from "../../utils/output";
 import { printData } from "../../utils/verbosity";
+import { usageError } from "../../utils/exit-codes";
+import { parseTrueFalse } from "../../utils/validation";
 
 export default function organizations(program: Command) {
 	const cmd = program.command("organizations").alias("orgs").description("Manage organizations");
@@ -57,6 +60,38 @@ export default function organizations(program: Command) {
 				const res = await client.organizations.create(payload);
 				spinner.succeed(res.message || "Organization created");
 				printData(JSON.stringify(res, null, 2));
+			} catch (e: any) {
+				spinner.fail("Failed");
+				await handleCliError(e);
+			}
+		});
+
+	cmd.command("update")
+		.description("Update an organization (Owner only)")
+		.requiredOption("--org-id <id>", "Organization ID")
+		.option("--name <name>", "New organization name")
+		.option("--share-anonymized-ir <true|false>", "Share anonymized compiled code with us (true or false)")
+		.option("--format <type>", "Output format: table|json", "json")
+		.action(async (opts) => {
+			const payload: Partial<UpdateOrganizationRequest> = {};
+			if (typeof opts.name === "string") payload.Name = opts.name;
+			if (opts.shareAnonymizedIr !== undefined) {
+				const enabled = parseTrueFalse(opts.shareAnonymizedIr);
+				if (enabled === undefined) return usageError("--share-anonymized-ir takes true or false.");
+				payload.ShareAnonymizedIR = { Enabled: enabled };
+			}
+			if (Object.keys(payload).length === 0) return usageError("Provide --name or --share-anonymized-ir.");
+			const spinner = createSpinner("Updating organization...");
+			try {
+				const client = makeClient(await loadConfig());
+				const res = await client.organizations.update(String(opts.orgId), payload as UpdateOrganizationRequest);
+				spinner.succeed(res.message || "Organization updated");
+				const format = (opts.format || "json") as OutputFormat;
+				if (format === "json") {
+					printData(JSON.stringify(res, null, 2));
+				} else {
+					displayResource(res, "Organization Details");
+				}
 			} catch (e: any) {
 				spinner.fail("Failed");
 				await handleCliError(e);
