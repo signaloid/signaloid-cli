@@ -5,13 +5,17 @@ import { coreDetails } from "../../test-utils/core-details";
 // Mock dependencies
 jest.mock("../../utils/config");
 jest.mock("../../utils/sdk");
-jest.mock("../../utils/validation");
 jest.mock("ora", () => {
 	return jest.fn(() => ({
 		start: jest.fn().mockReturnThis(),
 		succeed: jest.fn().mockReturnThis(),
 		fail: jest.fn().mockReturnThis(),
 	}));
+});
+
+// Usage errors set process.exitCode, which would leak into later tests.
+afterEach(() => {
+	process.exitCode = undefined;
 });
 
 describe("repos commands", () => {
@@ -252,6 +256,39 @@ describe("repos commands", () => {
 			expect(optionNames).toContain("--to");
 			expect(optionNames).toContain("--start-key");
 			expect(optionNames).toContain("--count");
+		});
+	});
+
+	describe("update validation", () => {
+		const repositories = { update: jest.fn() };
+		const makeProgram = () => {
+			const p = new Command();
+			// Set before the commands are registered, so that they inherit it.
+			p.exitOverride();
+			p.configureOutput({ writeOut() {}, writeErr() {} });
+			repos(p);
+			return p;
+		};
+
+		beforeEach(() => {
+			const { makeClient } = jest.requireMock("../../utils/sdk");
+			makeClient.mockReturnValue({ repositories });
+			repositories.update.mockReset().mockResolvedValue({ RepositoryID: "r1" });
+		});
+
+		it("rejects an unknown --remove field as an invalid argument", async () => {
+			jest.spyOn(console, "error").mockImplementation(() => {});
+			await expect(
+				makeProgram().parseAsync(["node", "x", "repos", "update", "--repo-id", "r1", "--remove", "Bogus"]),
+			).rejects.toMatchObject({ code: "commander.invalidArgument" });
+			expect(repositories.update).not.toHaveBeenCalled();
+		});
+
+		it("with nothing to change is a usage error and sends no request", async () => {
+			jest.spyOn(console, "error").mockImplementation(() => {});
+			await makeProgram().parseAsync(["node", "x", "repos", "update", "--repo-id", "r1"]);
+			expect(process.exitCode).toBe(2);
+			expect(repositories.update).not.toHaveBeenCalled();
 		});
 	});
 

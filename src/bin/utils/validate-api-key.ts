@@ -1,29 +1,31 @@
-import chalk from "chalk";
-import { httpStatusOf } from "./http-error";
+import { classifyError, printErrorWithAdvice } from "./error-handler";
 import { makeClient } from "./sdk";
-import { printError } from "./verbosity";
+import { printDebugError } from "./verbosity";
 
 /**
  * Checks an API key by calling GET /users/me with it.
  *
  * The request goes through the SDK client, so it targets the same API endpoint
  * as every other command (including an API_ENDPOINT override).
+ *
+ * Returns "invalid" only when the API rejected the key. Returns "unverified", and prints the
+ * error, when the check failed for another reason, such as a network error, throttling or a 5xx,
+ * so that a service problem is not reported as a rejected key.
  */
-export async function validateApiKey(apiKey: string): Promise<boolean> {
+export type ApiKeyCheck = "valid" | "invalid" | "unverified";
+
+export async function validateApiKey(apiKey: string): Promise<ApiKeyCheck> {
 	try {
 		const client = makeClient({ auth: { mode: "apikey", apiKey } });
 		await client.users.me();
-		return true;
+		return "valid";
 	} catch (error: any) {
-		// The API answered (e.g., 401 or 403), so the key is not valid.
-		if (httpStatusOf(error) !== undefined) {
-			return false;
+		const kind = classifyError(error);
+		if (kind === "auth" || kind === "forbidden") {
+			return "invalid";
 		}
-		const message =
-			error?.code === "API_NETWORK_ERROR" || error?.code === "API_TIMEOUT"
-				? error.message
-				: "Could not connect to the API server. Please check your network connection.";
-		printError(chalk.red(`\nError: ${message}`));
-		return false;
+		printDebugError(error);
+		printErrorWithAdvice(error);
+		return "unverified";
 	}
 }

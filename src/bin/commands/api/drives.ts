@@ -14,8 +14,10 @@ import {
 	parseColumns,
 	showAvailableColumns,
 	addPaginationOptions,
+	formatOption,
 } from "../../utils/output";
 import { handleCliError } from "../../utils/error-handler";
+import { usageError } from "../../utils/exit-codes";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
 import { printData } from "../../utils/verbosity";
 import type { ResourceType } from "@signaloid/scce-sdk";
@@ -39,9 +41,10 @@ function normalizeDataSource(input: any): DataSource {
 		throw new Error("Invalid DataSource: must be a JSON object");
 	}
 	const ds: DataSource = {
-		ResourceID: String(input.ResourceID),
+		// A missing field stays empty, so the checks below catch it rather than sending "undefined".
+		ResourceID: input.ResourceID == null ? "" : String(input.ResourceID),
 		ResourceType: input.ResourceType as DataSource["ResourceType"],
-		Location: String(input.Location),
+		Location: input.Location == null ? "" : String(input.Location),
 	};
 	(ds as any).Object = "DataSource";
 
@@ -86,7 +89,8 @@ async function collectDataSources(opts: {
 		for (const item of arr) out.push(normalizeDataSource(item));
 	}
 
-	return out.length ? out : undefined;
+	// Undefined only when neither option was given, so `--ds-file` with `[]` clears the data sources.
+	return dsFlags.length || opts.dsFile ? out : undefined;
 }
 
 /**
@@ -120,7 +124,7 @@ export default function drives(program: Command) {
 	// signaloid-cli drives list --cursor <cursor> --count 20
 	addPaginationOptions(cmd.command("list"))
 		.description("List drives")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -228,6 +232,9 @@ export default function drives(program: Command) {
 		.option("--ds-file <path>", "Path to JSON array of DataSources")
 		.action(async (opts) => {
 			const id = String(opts.driveId);
+			if (typeof opts.name !== "string" && !opts.ds?.length && !opts.dsFile) {
+				return usageError("Provide --name, --ds, or --ds-file.");
+			}
 			const spinner = createSpinner("Updating drive...");
 			try {
 				const client = makeClient(await loadConfig());

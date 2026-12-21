@@ -73,6 +73,17 @@ describe("keys CLI", () => {
 		expect(mockKeysAPI.list).toHaveBeenCalled();
 	});
 
+	it.each([
+		[[], true],
+		[["--format", "table"], false],
+	])("list --columns with %j prints JSON: %s, as in every other listing", async (formatArgs, json) => {
+		const log = console.log as jest.Mock;
+		log.mockClear();
+		await makeProgram().parseAsync(["node", "x", "keys", "list", "--columns", "id", ...formatArgs]);
+		const printed = log.mock.calls.flat().join("\n");
+		expect(printed.trimStart().startsWith("{")).toBe(json);
+	});
+
 	it("list --count reads pages until it has that many keys, and ends with the Cursor to resume", async () => {
 		const log = jest.mocked(console.log);
 		const page = (ids: string[], next?: string) => ({
@@ -186,6 +197,20 @@ describe("keys CLI", () => {
 		const program = makeProgram();
 		await program.parseAsync(["node", "x", "keys", "validate", "--api-key", "scce_bad"]);
 		expect(process.exitCode).toBe(1);
+	});
+
+	it("validate does not call a key invalid when the API cannot be reached", async () => {
+		const me = jest
+			.fn()
+			.mockRejectedValue(Object.assign(new Error("socket hang up"), { code: "API_NETWORK_ERROR" }));
+		makeClient.mockReturnValueOnce({ users: { me } });
+		const errors = console.error as jest.Mock;
+		errors.mockClear();
+		await makeProgram().parseAsync(["node", "x", "keys", "validate", "--api-key", "scce_any"]);
+		expect(process.exitCode).toBe(1);
+		const printed = errors.mock.calls.flat().join("\n");
+		expect(printed).toContain("socket hang up");
+		expect(printed).not.toContain("keys create");
 	});
 
 	it("delete interactive: selects and deletes a key", async () => {

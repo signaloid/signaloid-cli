@@ -38,6 +38,7 @@ jest.mock("../../utils/params", () => ({
 jest.mock("../../utils/sdk", () => {
 	const tasks = {
 		createTask: jest.fn().mockResolvedValue({ TaskID: "t-new" }),
+		createPublicTask: jest.fn().mockResolvedValue({ TaskID: "t-public" }),
 		list: jest.fn().mockResolvedValue({ Tasks: [], nextStartKey: undefined }),
 		getOne: jest.fn().mockResolvedValue({ TaskID: "t1" }),
 		getStatus: jest.fn().mockResolvedValue("Completed"),
@@ -60,6 +61,7 @@ jest.mock("../../utils/sdk", () => {
 import { stripVTControlCharacters } from "node:util";
 import tasksCmd from "./tasks";
 import { paginationBlock } from "../../test-utils/pagination";
+import { EXIT_CODES } from "../../utils/exit-codes";
 const { mockTasksAPI, mockUsersAPI } = jest.requireMock("../../utils/sdk");
 
 const logs: string[] = [];
@@ -136,6 +138,47 @@ describe("tasks CLI", () => {
 		]);
 		expect(mockTasksAPI.createTask).toHaveBeenCalledWith("b-3", { MaxDurationSeconds: 600 });
 	});
+
+	it("create --public sends the payload without DataSources to the public route", async () => {
+		mockLoadJsonIfPath.mockResolvedValueOnce({ Arguments: "fromFile", DataSources: null });
+		const program = makeProgram();
+		await program.parseAsync([
+			"node",
+			"x",
+			"tasks",
+			"create",
+			"--build-id",
+			"b-5",
+			"--params-file",
+			"f.json",
+			"--public",
+		]);
+		expect(mockTasksAPI.createPublicTask).toHaveBeenCalledWith("b-5", { Arguments: "fromFile" });
+		expect(mockTasksAPI.createTask).not.toHaveBeenCalled();
+	});
+
+	// The API refuses them on the public route, because the task runs as the build's owner.
+	it.each([[[]], [[{ ResourceID: "bkt_1", ResourceType: "Bucket" }]]])(
+		"create --public refuses DataSources %j from the params file before calling the API",
+		async (dataSources) => {
+			mockLoadJsonIfPath.mockResolvedValueOnce({ DataSources: dataSources });
+			const program = makeProgram();
+			await program.parseAsync([
+				"node",
+				"x",
+				"tasks",
+				"create",
+				"--build-id",
+				"b-6",
+				"--params-file",
+				"f.json",
+				"--public",
+			]);
+			expect(mockTasksAPI.createPublicTask).not.toHaveBeenCalled();
+			expect(process.exitCode).toBe(EXIT_CODES.USAGE);
+			process.exitCode = undefined;
+		},
+	);
 
 	it("create refuses a --max-duration above 28800 before calling the API", async () => {
 		const program = makeProgram();

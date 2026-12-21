@@ -31,16 +31,22 @@ describe("resolveDownloadFilename", () => {
 		expect(name).toBe("bld_abc123.bin");
 	});
 
-	it("falls back to the object key in the URL when no header is sent", () => {
-		const name = resolveDownloadFilename(headers(), URL_WITH_KEY, "fb.bin");
+	it("falls back to the caller's name, not the URL key, when no header is sent", () => {
+		const name = resolveDownloadFilename(headers(), "https://bucket.s3.amazonaws.com/u/7f3a9c0e?sig=1", "fb.bin");
+
+		expect(name).toBe("fb.bin");
+	});
+
+	it("falls back to the object key in the URL when there is no header and no caller's name", () => {
+		const name = resolveDownloadFilename(headers(), URL_WITH_KEY, null);
 
 		expect(name).toBe("bld_abc123.bin");
 	});
 
-	it("falls back to the caller's name when the URL has no usable basename", () => {
-		const name = resolveDownloadFilename(headers(), "https://bucket.s3.amazonaws.com/", "fb.bin");
+	it("falls back to download.bin when nothing gives a usable name", () => {
+		const name = resolveDownloadFilename(headers(), "https://bucket.s3.amazonaws.com/", null);
 
-		expect(name).toBe("fb.bin");
+		expect(name).toBe("download.bin");
 	});
 
 	it("ignores a path in the Signaloid Cloud Compute Engine filename so it cannot escape the output directory", () => {
@@ -56,7 +62,7 @@ describe("resolveDownloadFilename", () => {
 	it("falls back when the Signaloid Cloud Compute Engine filename is only path separators", () => {
 		const name = resolveDownloadFilename(headers('attachment; filename="../.."'), URL_WITH_KEY, "fb.bin");
 
-		expect(name).toBe("bld_abc123.bin");
+		expect(name).toBe("fb.bin");
 	});
 
 	it("falls back to the caller's name when the URL is unparseable", () => {

@@ -46,9 +46,7 @@ export class GhStyleHelp extends Help {
 			parts.push(chalk.bold("AVAILABLE COMMANDS"));
 
 			// Calculate max command name length for alignment
-			const maxNameLength = Math.max(
-				...subcommands.map((c) => c.name().length)
-			);
+			const maxNameLength = Math.max(...subcommands.map((c) => c.name().length));
 			const padding = maxNameLength + 2;
 
 			for (const subCmd of subcommands) {
@@ -120,7 +118,7 @@ export class GhStyleHelp extends Help {
 		}
 
 		// Learn more
-		const learnMore = (cmd as any)._learnMore;
+		const learnMore = (cmd as any)._learnMore ?? learnMoreText(cmd);
 		if (learnMore) {
 			parts.push(chalk.bold("LEARN MORE"));
 			parts.push(`  ${learnMore}`);
@@ -156,6 +154,60 @@ export function addExamples(cmd: Command, examples: Array<string | { description
  * Add a "learn more" link to a command
  */
 export function addLearnMore(cmd: Command, url: string) {
-	(cmd as any)._learnMore = `Use ${chalk.cyan(cmd.name() + " <command> --help")} for more information about a command.\n  Read the manual at ${chalk.underline(url)}`;
+	(cmd as any)._learnMoreUrl = url;
 	return cmd;
+}
+
+/**
+ * The text of the "learn more" section of a command that `addLearnMore` set a URL on. Built when
+ * the help is shown, as subcommands are usually registered after `addLearnMore` is called, and
+ * the pointer to `<command> --help` applies only to a command that has subcommands.
+ */
+function learnMoreText(cmd: Command): string | undefined {
+	const url: string | undefined = (cmd as any)._learnMoreUrl;
+	if (!url) return undefined;
+	const manual = `Read the manual at ${chalk.underline(url)}`;
+	if (cmd.commands.length === 0) return manual;
+	return `Use ${chalk.cyan(cmd.name() + " <command> --help")} for more information about a command.\n  ${manual}`;
+}
+
+/**
+ * Makes `<command> help` show the help of a command that has no subcommands, as `<command> --help`
+ * does. Commander does this only for commands with subcommands, and rejects `help` as an excess
+ * argument on the rest. Done only for commands that take no arguments, so that `help` stays a value
+ * that commands taking an argument can receive.
+ *
+ * @param program - The root command, with every command registered
+ * @param argv - The arguments as in `process.argv`, with the node and script paths first
+ * @returns `argv`, with that `help` replaced by `--help`
+ */
+export function helpArgumentToFlag(program: Command, argv: string[]): string[] {
+	let cmd = program;
+	for (let i = 2; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === "--") return argv;
+		if (arg.startsWith("-")) {
+			// Skip the value of an option that takes one, from this command or a parent.
+			if (!arg.includes("=")) {
+				for (let c: Command | null = cmd; c; c = c.parent) {
+					const opt = c.options.find((o) => o.long === arg || o.short === arg);
+					if (opt) {
+						if (opt.required || opt.optional) i++;
+						break;
+					}
+				}
+			}
+			continue;
+		}
+		const sub = cmd.commands.find((c) => c.name() === arg || c.aliases().includes(arg));
+		if (sub) {
+			cmd = sub;
+			continue;
+		}
+		if (arg === "help" && cmd !== program && cmd.commands.length === 0 && cmd.registeredArguments.length === 0) {
+			return [...argv.slice(0, i), "--help", ...argv.slice(i + 1)];
+		}
+		return argv;
+	}
+	return argv;
 }

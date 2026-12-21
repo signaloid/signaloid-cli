@@ -5,9 +5,9 @@ import chalk from "chalk";
 import { loadConfig, saveConfig } from "../../utils/config";
 import { makeClient } from "../../utils/sdk";
 import { validateEmail, validateNonEmptyString } from "../../utils/validation";
-import { API_KEYS_URL, errorMessageOf, handleCliError } from "../../utils/error-handler";
+import { API_KEYS_URL, errorMessageOf, classifyError, handleCliError } from "../../utils/error-handler";
 import { errorCodeOf } from "../../utils/http-error";
-import { displayResource, OutputFormat } from "../../utils/output";
+import { displayResource, OutputFormat, formatOption } from "../../utils/output";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
 import { printDebugError, printError, printInfo, printTip, printData } from "../../utils/verbosity";
 import { EXIT_CODES } from "../../utils/exit-codes";
@@ -46,7 +46,7 @@ function requireInteractive(): void {
  *
  * @example
  * ```
- * signaloid-cli auth login --api-key sk_1234567890abcdef
+ * signaloid-cli auth login --api-key <your-key>
  * signaloid-cli auth login --email user@example.com --password mypass
  * signaloid-cli auth whoami
  * signaloid-cli auth logout
@@ -356,13 +356,16 @@ export default function auth(program: Command) {
 					);
 				}
 				printDebugError(e);
-				process.exit(EXIT_CODES.ERROR);
+				// A rejected API key, a wrong password or an unknown account is an auth failure,
+				// like in other commands. Anything else, such as a network error, is a general error.
+				const kind = classifyError(e);
+				process.exit(kind === "auth" || kind === "forbidden" ? EXIT_CODES.AUTH : EXIT_CODES.ERROR);
 			}
 		});
 
 	cmd.command("whoami")
 		.description("Show current identity")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Checking session...");
 			try {

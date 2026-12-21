@@ -5,9 +5,9 @@ import { makeClient } from "../../utils/sdk";
 import { loadUxPayloadFile } from "../../utils/params";
 import { handleCliError } from "../../utils/error-handler";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
-import { OutputFormat } from "../../utils/output";
 import { printData } from "../../utils/verbosity";
-import { parsePositiveInt } from "../../utils/validation";
+import { oneOf, parsePositiveInt } from "../../utils/validation";
+import { usageError } from "../../utils/exit-codes";
 
 /**
  * Registers the 'samples' command and subcommands for retrieving statistical samples.
@@ -17,13 +17,13 @@ import { parsePositiveInt } from "../../utils/validation";
  * uncertainty-tracked values.
  *
  * Available subcommands:
- * - from-ValueId: Retrieve samples for a specific task and value ID
+ * - from-value-id: Retrieve samples for a specific task and value ID
  *
  * @param program - The Commander program instance to register commands with
  *
  * @example
  * ```
- * signaloid-cli samples from-ValueId --task task-123 --value value-456 --count 1000
+ * signaloid-cli samples from-value-id --task-id task-123 --value-id value-456 --count 1000
  * ```
  */
 export default function samples(program: Command) {
@@ -37,7 +37,12 @@ export default function samples(program: Command) {
 		.requiredOption("--value-id <id>", "Value ID")
 		.option("--count <n>", "Number of samples", parsePositiveInt)
 		.option("--continuation-token <token>", "Pagination continuation token")
-		.option("--format <type>", "Output format: table|json", "json")
+		.option(
+			"--format <type>",
+			"Output format: json (the only format for samples)",
+			oneOf(["json"] as const, (v) => v.toLowerCase()),
+			"json",
+		)
 		.action(async (opts) => {
 			const spinner = createSpinner("Fetching samples...");
 			try {
@@ -53,14 +58,7 @@ export default function samples(program: Command) {
 					continuationToken: opts.continuationToken,
 				});
 				spinner.succeed();
-
-				const format = (opts.format || "json") as OutputFormat;
-				if (format === "json") {
-					printData(JSON.stringify(res, null, 2));
-				} else {
-					// For samples, JSON is the most appropriate format, but respect the flag
-					printData(JSON.stringify(res, null, 2));
-				}
+				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Failed to fetch samples");
 				await handleCliError(e);
@@ -72,13 +70,18 @@ export default function samples(program: Command) {
 		.option("--ux-string <ux-string>", "Ux string")
 		.option("--file <json>", "JSON file with Ux string")
 		.option("--count <n>", "Number of samples", parsePositiveInt)
-		.option("--format <type>", "Output format: table|json", "json")
+		.option(
+			"--format <type>",
+			"Output format: json (the only format for samples)",
+			oneOf(["json"] as const, (v) => v.toLowerCase()),
+			"json",
+		)
 		.action(async (opts) => {
+			if (!opts.uxString && !opts.file) {
+				return usageError("Either --ux-string or --file is required.");
+			}
 			const spinner = createSpinner("Fetching samples from Ux string...");
 			try {
-				if (!opts.uxString && !opts.file) {
-					throw new Error("Either --ux-string or --file is required");
-				}
 				const client = makeClient(await loadConfig());
 				let res;
 				if (opts.file) {
@@ -89,14 +92,7 @@ export default function samples(program: Command) {
 					res = await client.samples.getSamplesFromUx(raw, opts.count);
 				}
 				spinner.succeed();
-
-				const format = (opts.format || "json") as OutputFormat;
-				if (format === "json") {
-					printData(JSON.stringify(res, null, 2));
-				} else {
-					// For samples, JSON is the most appropriate format, but respect the flag
-					printData(JSON.stringify(res, null, 2));
-				}
+				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
 				spinner.fail("Failed to fetch samples from Ux string");
 				await handleCliError(e);

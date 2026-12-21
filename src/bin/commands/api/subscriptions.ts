@@ -3,8 +3,8 @@ import { createSpinner } from "../../utils/spinner";
 import { loadConfig } from "../../utils/config";
 import { makeClient } from "../../utils/sdk";
 import { handleCliError } from "../../utils/error-handler";
-import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
-import { OutputFormat, displayResource } from "../../utils/output";
+import { useGhStyleHelp, addLearnMore, addExamples } from "../../utils/help-formatter";
+import { OutputFormat, displayResource, formatOption } from "../../utils/output";
 import { printData } from "../../utils/verbosity";
 
 /**
@@ -29,7 +29,7 @@ export default function subscriptions(program: Command) {
 
 	cmd.command("get")
 		.description("View current subscription details")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Fetching subscription...");
 			try {

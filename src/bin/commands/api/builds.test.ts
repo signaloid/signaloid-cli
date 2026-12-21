@@ -6,7 +6,10 @@ jest.mock("../../utils/config", () => ({
 }));
 
 jest.mock("../../utils/fsx", () => ({
-	writeBinary: jest.fn().mockResolvedValue(undefined),
+	fileExistsError: jest.requireActual("../../utils/fsx").fileExistsError,
+	ensureDir: jest.fn().mockResolvedValue(undefined),
+	pathExists: jest.fn().mockResolvedValue(false),
+	writeBinary: jest.fn(async (dir: string, name: string) => jest.requireActual("node:path").join(dir, name)),
 }));
 
 jest.mock("ora", () => {
@@ -23,10 +26,13 @@ jest.mock("ora", () => {
 });
 
 const mockReadFile = jest.fn();
+// No symlinks: the real path is the path resolved as text.
+const mockRealpath = jest.fn(async (p: string) => jest.requireActual("node:path").resolve(p));
 jest.mock("node:fs/promises", () => ({
 	__esModule: true,
-	default: { readFile: mockReadFile },
+	default: { readFile: mockReadFile, realpath: mockRealpath },
 	readFile: mockReadFile,
+	realpath: mockRealpath,
 }));
 
 jest.mock("../../utils/sdk", () => {
@@ -70,7 +76,7 @@ import buildsCmd from "./builds";
 import { paginationBlock } from "../../test-utils/pagination";
 import { coreDetails } from "../../test-utils/core-details";
 const { mockBuildsAPI, mockCoresAPI, mockUsersAPI } = jest.requireMock("../../utils/sdk");
-const { writeBinary } = jest.requireMock("../../utils/fsx");
+const { writeBinary, pathExists } = jest.requireMock("../../utils/fsx");
 
 const origFetch = global.fetch;
 beforeAll(() => {
@@ -801,7 +807,9 @@ describe("builds CLI", () => {
 		const program = makeProgram();
 		await program.parseAsync(["node", "x", "builds", "binary", "--build-id", buildId, "--out", "tmp"]);
 
-		expect(writeBinary).toHaveBeenCalledWith(path.resolve("tmp"), `${buildId}.bin`, expect.any(Buffer));
+		expect(writeBinary).toHaveBeenCalledWith(path.resolve("tmp"), `${buildId}.bin`, expect.any(Buffer), {
+			overwrite: false,
+		});
 	});
 
 	it("binary --filename still wins over the Signaloid Cloud Compute Engine name", async () => {
@@ -816,6 +824,85 @@ describe("builds CLI", () => {
 		const argv = ["node", "x", "builds", "binary", "--build-id", buildId, "--out", "tmp"];
 		await program.parseAsync([...argv, "--filename", "custom.bin"]);
 
-		expect(writeBinary).toHaveBeenCalledWith(path.resolve("tmp"), "custom.bin", expect.any(Buffer));
+		expect(writeBinary).toHaveBeenCalledWith(path.resolve("tmp"), "custom.bin", expect.any(Buffer), {
+			overwrite: true,
+		});
+	});
+
+	describe("binary --out without a name from the server", () => {
+		const buildId = "bld_0123456789abcdef0123456789abcdef";
+		const download = (...args: string[]) =>
+			makeProgram().parseAsync(["node", "x", "builds", "binary", "--build-id", buildId, "--out", "tmp", ...args]);
+
+		beforeEach(() => {
+			mockBuildsAPI.getBinary.mockResolvedValueOnce({ url: "https://s3.test/u/7f3a9c0e?X-Amz-Signature=abc" });
+			(global.fetch as jest.Mock).mockResolvedValueOnce({
+				ok: true,
+				headers: new Headers(),
+				arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(8)),
+			});
+		});
+
+		it("saves as <build id>.bin, not under the URL key, and does not replace a file", async () => {
+			await download();
+			expect(writeBinary).toHaveBeenCalledWith(path.resolve("tmp"), `${buildId}.bin`, expect.any(Buffer), {
+				overwrite: false,
+			});
+		});
+
+		it("refuses to replace an existing file before reading the download, and exits non-zero", async () => {
+			pathExists.mockResolvedValueOnce(true);
+			await expect(download()).rejects.toThrow(/EXIT/);
+			expect(exitCode).toBe(1);
+			expect(errorSpy.mock.calls.flat().join(" ")).toContain(
+				`Not replacing the existing file ${path.resolve("tmp", `${buildId}.bin`)}`,
+			);
+			expect(writeBinary).not.toHaveBeenCalled();
+		});
+
+		it("refuses a file that appears between the check and the write", async () => {
+			writeBinary.mockRejectedValueOnce(Object.assign(new Error("EEXIST"), { code: "EEXIST" }));
+			await expect(download()).rejects.toThrow(/EXIT/);
+			expect(errorSpy.mock.calls.flat().join(" ")).toContain("Not replacing the existing file");
+		});
+
+		it("writes through a symlinked parent in --out where the kernel resolves it", async () => {
+			mockRealpath.mockResolvedValueOnce("/elsewhere");
+			await makeProgram().parseAsync([
+				"node",
+				"x",
+				"builds",
+				"binary",
+				"--build-id",
+				buildId,
+				"--out",
+				"link/..",
+			]);
+			expect(writeBinary).toHaveBeenCalledWith("/elsewhere", `${buildId}.bin`, expect.any(Buffer), {
+				overwrite: false,
+			});
+		});
+
+		it("replaces it with --force", async () => {
+			await download("--force");
+			expect(writeBinary).toHaveBeenCalledWith(path.resolve("tmp"), `${buildId}.bin`, expect.any(Buffer), {
+				overwrite: true,
+			});
+		});
+	});
+
+	it("binary --out exits non-zero when the download fails", async () => {
+		(global.fetch as jest.Mock).mockResolvedValueOnce({ ok: false, status: 403, headers: new Headers() });
+		const argv = ["node", "x", "builds", "binary", "--build-id", "b-18", "--out", "tmp"];
+		await expect(makeProgram().parseAsync(argv)).rejects.toThrow(/EXIT/);
+		expect(exitCode).toBe(1);
+		expect(writeBinary).not.toHaveBeenCalled();
+	});
+
+	it("binary --out exits non-zero when the server returns no URL", async () => {
+		mockBuildsAPI.getBinary.mockResolvedValueOnce({});
+		const argv = ["node", "x", "builds", "binary", "--build-id", "b-19", "--out", "tmp"];
+		await expect(makeProgram().parseAsync(argv)).rejects.toThrow(/EXIT/);
+		expect(exitCode).toBe(1);
 	});
 });

@@ -18,6 +18,8 @@ import {
 	withErrorHandlingCustom,
 	handleCliError,
 	errorMessageOf,
+	gatewayErrorTip,
+	classifyError,
 	API_KEYS_URL,
 } from "./error-handler";
 import { EXIT_CODES } from "./exit-codes";
@@ -192,5 +194,111 @@ describe("error-handler utils", () => {
 		const e = { name: "SdkError", code: "API_SERVER_ERROR", message: "boom", status: 500 };
 		await handleCliError(e);
 		expect(mockExit).toHaveBeenCalledWith(EXIT_CODES.ERROR);
+	});
+
+	describe("handleCliError: API Gateway errors", () => {
+		const printed = () => mockErr.mock.calls.flat().join("\n");
+		const gateway = (gatewayCode: string, status: number, extra: object = {}) => ({
+			name: "SdkError",
+			code: status === 403 ? "API_FORBIDDEN" : "API_SERVER_ERROR",
+			message: "Request failed",
+			status,
+			gatewayCode,
+			...extra,
+		});
+
+		it("RouteNotFound exits ERROR, not AUTH, and suggests updating the CLI", async () => {
+			await handleCliError(gateway("RouteNotFound", 403));
+			expect(mockExit).toHaveBeenCalledWith(EXIT_CODES.ERROR);
+			expect(printed()).toContain("npm install -g @signaloid/signaloid-cli");
+		});
+
+		it("RouteNotFound with 404 exits ERROR, not NOT_FOUND", async () => {
+			await handleCliError(gateway("RouteNotFound", 404));
+			expect(mockExit).toHaveBeenCalledWith(EXIT_CODES.ERROR);
+		});
+
+		it("another 403 from API Gateway still exits AUTH without a tip", async () => {
+			await handleCliError(gateway("InvalidSignature", 403));
+			expect(mockExit).toHaveBeenCalledWith(EXIT_CODES.AUTH);
+			expect(printed()).not.toContain("npm install");
+		});
+
+		it("Throttled says how long to wait when the API says", async () => {
+			await handleCliError(gateway("Throttled", 429, { retryAfter: 30 }));
+			expect(mockExit).toHaveBeenCalledWith(EXIT_CODES.ERROR);
+			expect(printed()).toContain("Try again in 30 seconds.");
+		});
+
+		it("gives tips only for the codes it knows", () => {
+			expect(gatewayErrorTip("Throttled")).toContain("Wait a little");
+			expect(gatewayErrorTip("IntegrationTimeout")).toContain("took too long");
+			expect(gatewayErrorTip("GatewayError")).toBeUndefined();
+			expect(gatewayErrorTip(undefined)).toBeUndefined();
+		});
+	});
+
+	describe("service failures are not auth failures", () => {
+		const cases: Array<[string, object]> = [
+			["a 500", { code: "API_SERVER_ERROR", status: 500, message: "Unauthorized" }],
+			["a 503 from API Gateway", { code: "API_SERVER_ERROR", status: 503, gatewayCode: "GatewayError" }],
+			["throttling", { code: "API_TOO_MANY_REQUESTS", status: 429, gatewayCode: "Throttled" }],
+			["an integration timeout", { code: "API_SERVER_ERROR", status: 504, gatewayCode: "IntegrationTimeout" }],
+			["an unknown endpoint", { code: "API_FORBIDDEN", status: 403, gatewayCode: "RouteNotFound" }],
+			["no connection", { code: "API_NETWORK_ERROR", details: { code: "ECONNREFUSED" } }],
+			["Cognito rate limiting", { code: "AUTH_RATE_LIMITED" }],
+			[
+				"a token refresh that could not reach Cognito",
+				{ code: "AUTH_SESSION_FAILED", details: { name: "NetworkError" } },
+			],
+			[
+				"a token refresh that Cognito throttled",
+				{ code: "AUTH_SESSION_FAILED", details: { name: "TooManyRequestsException" } },
+			],
+			[
+				"a token refresh that the SDK found was offline",
+				{ code: "AUTH_SESSION_FAILED", details: { name: "Error", code: "AUTH_NETWORK_ERROR" } },
+			],
+			["a request blocked at the edge", { code: "API_FORBIDDEN", status: 403, gatewayCode: "RequestRejected" }],
+			[
+				"a token refresh that failed inside Cognito",
+				{ code: "AUTH_SESSION_FAILED", details: { name: "InternalErrorException" } },
+			],
+		];
+
+		it.each(cases)("%s exits ERROR", async (_label, e) => {
+			expect(classifyError(e)).toBe("service");
+			await handleCliError(e);
+			expect(mockExit).toHaveBeenCalledWith(EXIT_CODES.ERROR);
+		});
+
+		it.each<[string, object]>([
+			["a 401", { code: "API_UNAUTHORIZED", status: 401 }],
+			["an expired session", { code: "AUTH_SESSION_FAILED", details: { name: "NotAuthorizedException" } }],
+			["live updates refusing an expired session", { code: "WS_UNAUTHORIZED" }],
+			[
+				"live updates giving up on a rejected session",
+				{ code: "AUTH_FAILED", details: { code: "WS_UNAUTHORIZED" } },
+			],
+			[
+				"live updates giving up through nested wrappers",
+				{ code: "AUTH_FAILED", details: { code: "AUTH_FAILED", details: { code: "WS_UNAUTHORIZED" } } },
+			],
+			["an expired refresh token", { code: "AUTH_FAILED", details: { name: "NotAuthorizedException" } }],
+			[
+				"a 401 whose details name a Cognito error",
+				{ code: "API_UNAUTHORIZED", status: 401, details: { name: "NetworkError" } },
+			],
+		])("%s still exits AUTH", async (_label, e) => {
+			expect(classifyError(e)).toBe("auth");
+			await handleCliError(e);
+			expect(mockExit).toHaveBeenCalledWith(EXIT_CODES.AUTH);
+		});
+
+		it("a wrapped sign-in method that the request does not accept is forbidden", () => {
+			expect(classifyError({ code: "AUTH_FAILED", details: { code: "AUTH_UNSUPPORTED_METHOD" } })).toBe(
+				"forbidden",
+			);
+		});
 	});
 });

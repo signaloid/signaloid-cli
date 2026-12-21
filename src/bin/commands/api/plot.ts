@@ -8,8 +8,7 @@ import { makeClient } from "../../utils/sdk";
 import { PlotOptions, PlotResponse } from "@signaloid/scce-sdk";
 import { handleCliError } from "../../utils/error-handler";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
-import { printError } from "../../utils/verbosity";
-import { EXIT_CODES } from "../../utils/exit-codes";
+import { usageError } from "../../utils/exit-codes";
 import { parseFiniteNumber } from "../../utils/validation";
 
 /**
@@ -57,7 +56,7 @@ function addAxisOptions(command: Command): Command {
  *
  * @example
  * ```
- * signaloid-cli plotting plot --file payload.json --out ./plots
+ * signaloid-cli plot ux-string --file payload.json --out ./plots
  * ```
  */
 export default function plot(program: Command) {
@@ -77,11 +76,14 @@ export default function plot(program: Command) {
 		)
 		.option("--out <dir>", "Directory to save file")
 		.action(async (opts) => {
+			if (!opts.uxString && !opts.file) {
+				return usageError("Either --ux-string or --file is required.");
+			}
+			if (opts.outFile && !opts.uxString) {
+				return usageError("--out-file can only be used together with --ux-string.");
+			}
 			const spinner = createSpinner("Plotting...");
 			try {
-				if (!opts.uxString && !opts.file) {
-					throw new Error("Either --ux-string or --file is required");
-				}
 				const client = makeClient(await loadConfig());
 				let res: PlotResponse;
 				if (opts.file) {
@@ -89,12 +91,6 @@ export default function plot(program: Command) {
 				} else {
 					const raw = opts.uxString;
 					res = await client.plotting.plot(raw, toPlotOptions(opts));
-				}
-
-				if (opts.outFile && !opts.uxString) {
-					printError("--out-file can only be used together with --ux-string");
-					spinner.fail("--out-file can only be used together with --ux-string");
-					process.exit(EXIT_CODES.USAGE);
 				}
 
 				const plotId = res.PlotID;
@@ -109,7 +105,7 @@ export default function plot(program: Command) {
 					outDir = path.dirname(fullPath);
 					fileName = path.basename(fullPath);
 				}
-				writeBinary(outDir, fileName, await webReadableToBuffer(plotImage.body!));
+				await writeBinary(outDir, fileName, await webReadableToBuffer(plotImage.body!));
 				spinner.succeed(`Saved: ${fullPath}`);
 			} catch (e: any) {
 				spinner.fail("Plot failed");
@@ -124,10 +120,7 @@ export default function plot(program: Command) {
 		.option("--task-id <id>", "Task ID")
 		.option("--value-id <id>", "Value ID")
 		.option("--file <json>", "Optional JSON file with { taskID, valueID }")
-		.option(
-			"--out-file <path/filename>",
-			"Path and filename for the output file (only valid when using --ux-string)",
-		)
+		.option("--out-file <path/filename>", "Path and filename for the output file. Takes precedence over --out")
 		.option("--out <dir>", "Directory to save file")
 		.action(async (opts) => {
 			const spinner = createSpinner("Plotting value...");
@@ -164,7 +157,7 @@ export default function plot(program: Command) {
 					outDir = path.dirname(fullPath);
 					fileName = path.basename(fullPath);
 				}
-				writeBinary(outDir, fileName, await webReadableToBuffer(plotImage.body!));
+				await writeBinary(outDir, fileName, await webReadableToBuffer(plotImage.body!));
 				spinner.succeed(`Saved: ${fullPath}`);
 			} catch (e: any) {
 				spinner.fail("Plot value failed");

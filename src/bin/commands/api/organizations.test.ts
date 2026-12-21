@@ -14,7 +14,7 @@ jest.mock("ora", () => ({
 }));
 
 jest.mock("../../utils/sdk", () => {
-	const organizations = { listUsers: jest.fn(), update: jest.fn() };
+	const organizations = { listUsers: jest.fn(), update: jest.fn(), create: jest.fn() };
 	return {
 		__esModule: true,
 		makeClient: jest.fn().mockReturnValue({ organizations }),
@@ -43,12 +43,16 @@ function page(emails: string[], next?: string) {
 	};
 }
 
-const run = async (...args: string[]) => {
+const makeProgram = () => {
 	const program = new Command();
 	program.exitOverride();
 	program.configureOutput({ writeOut() {}, writeErr() {} });
 	organizationsCmd(program);
-	await program.parseAsync(["node", "x", "organizations", "users", "list", "--org-id", ORG_ID, ...args]);
+	return program;
+};
+
+const run = async (...args: string[]) => {
+	await makeProgram().parseAsync(["node", "x", "organizations", "users", "list", "--org-id", ORG_ID, ...args]);
 	const log = jest.mocked(console.log);
 	return JSON.parse(log.mock.calls[log.mock.calls.length - 1][0]);
 };
@@ -94,11 +98,7 @@ describe("organizations users list", () => {
 
 describe("organizations update", () => {
 	const runUpdate = async (...args: string[]) => {
-		const program = new Command();
-		program.exitOverride();
-		program.configureOutput({ writeOut() {}, writeErr() {} });
-		organizationsCmd(program);
-		await program.parseAsync(["node", "x", "organizations", "update", "--org-id", ORG_ID, ...args]);
+		await makeProgram().parseAsync(["node", "x", "organizations", "update", "--org-id", ORG_ID, ...args]);
 	};
 
 	beforeEach(() => {
@@ -154,5 +154,27 @@ describe("organizations update", () => {
 		await expect(runUpdate("--name", "Acme Research")).rejects.toThrow(/EXIT/);
 		expect(console.error).toHaveBeenCalledWith("Forbidden");
 		expect(process.exit).toHaveBeenCalledWith(3);
+	});
+});
+
+describe("organizations create", () => {
+	const create = async (...args: string[]) => {
+		await makeProgram().parseAsync(["node", "x", "organizations", "create", ...args]);
+	};
+
+	beforeEach(() => {
+		jest.clearAllMocks();
+		process.exitCode = undefined;
+	});
+
+	it("sends only the name", async () => {
+		mockOrganizationsAPI.create.mockResolvedValueOnce({ message: "Organization created" });
+		await create("--name", "Acme");
+		expect(mockOrganizationsAPI.create).toHaveBeenCalledWith({ Name: "Acme" });
+	});
+
+	it("has no --dedicated-instance option, because the API refuses DedicatedInstanceName", async () => {
+		await expect(create("--name", "Acme", "--dedicated-instance", "x")).rejects.toThrow(/unknown option/);
+		expect(mockOrganizationsAPI.create).not.toHaveBeenCalled();
 	});
 });

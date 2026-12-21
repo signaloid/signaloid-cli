@@ -12,10 +12,38 @@ import {
 	validateFilePath,
 	parseFiniteNumber,
 	parseMaxDuration,
+	parseTableOrJson,
+	oneOf,
 } from "./validation";
 import { InvalidArgumentError } from "commander";
 
 describe("validation utils", () => {
+	describe("oneOf", () => {
+		const method = oneOf(["GET", "POST"] as const, (v) => v.toUpperCase());
+
+		it("accepts an allowed value after normalizing it", () => {
+			expect(method("post")).toBe("POST");
+		});
+
+		it("rejects any other value, naming the allowed ones", () => {
+			expect(() => method("PATCH")).toThrow(new InvalidArgumentError("must be one of: GET, POST"));
+		});
+	});
+
+	describe("parseTableOrJson", () => {
+		it.each([
+			["json", "json"],
+			["table", "table"],
+			["JSON", "json"],
+		])("accepts %s", (input, expected) => {
+			expect(parseTableOrJson(input)).toBe(expected);
+		});
+
+		it.each(["yaml", "csv", ""])("rejects %j", (input) => {
+			expect(() => parseTableOrJson(input)).toThrow(InvalidArgumentError);
+		});
+	});
+
 	describe("validateEmail", () => {
 		it("accepts valid emails", () => {
 			expect(validateEmail("user@example.com")).toBe(true);

@@ -38,6 +38,11 @@ jest.spyOn(process, "exit").mockImplementation(((code?: number) => {
 	throw new Error(`process.exit called with ${code}`);
 }) as any);
 
+// Usage errors set process.exitCode, which would leak into later tests.
+afterEach(() => {
+	process.exitCode = undefined;
+});
+
 describe("buckets CLI", () => {
 	afterEach(() => {
 		jest.clearAllMocks();
@@ -136,6 +141,13 @@ describe("buckets CLI", () => {
 		const program = makeProgram();
 		await program.parseAsync(["node", "test", "buckets", "update", "--bucket-id", "bucket-1", "--name", "n"]);
 		expect(mockBucketsAPI.update).toHaveBeenCalledWith("bucket-1", { Name: "n" });
+	});
+
+	it("buckets update with nothing to change is a usage error and sends no request", async () => {
+		const program = makeProgram();
+		await program.parseAsync(["node", "test", "buckets", "update", "--bucket-id", "bucket-1"]);
+		expect(process.exitCode).toBe(2);
+		expect(mockBucketsAPI.update).not.toHaveBeenCalled();
 	});
 
 	it("runs buckets delete", async () => {

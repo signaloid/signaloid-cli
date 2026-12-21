@@ -23,9 +23,7 @@ import { useGhStyleHelp, addLearnMore, addExamples } from "../utils/help-formatt
  * ```
  */
 export default function completion(program: Command) {
-	const cmd = program
-		.command("completion")
-		.description("Generate shell completion scripts");
+	const cmd = program.command("completion").description("Generate shell completion scripts");
 
 	useGhStyleHelp(cmd);
 	addLearnMore(cmd, "https://docs.signaloid.io/docs/api/signaloid-cli/intro");
@@ -44,349 +42,357 @@ export default function completion(program: Command) {
 		},
 	]);
 
+	// The scripts are generated when the command runs, after every command is registered, so
+	// they always list the commands, subcommands, aliases and options the CLI has.
+	const root = program;
 	cmd.command("bash")
 		.description("Generate bash completion script")
 		.action(() => {
-			console.log(generateBashCompletion());
+			console.log(generateBashCompletion(completionTree(root)));
 		});
 
 	cmd.command("zsh")
 		.description("Generate zsh completion script")
 		.action(() => {
-			console.log(generateZshCompletion());
+			console.log(generateZshCompletion(completionTree(root)));
 		});
 
 	cmd.command("fish")
 		.description("Generate fish completion script")
 		.action(() => {
-			console.log(generateFishCompletion());
+			console.log(generateFishCompletion(completionTree(root)));
 		});
 }
+
+type CompletionOption = { long: string; short?: string; description: string; takesValue: boolean };
+
+type CompletionCommand = {
+	name: string;
+	aliases: string[];
+	description: string;
+	options: CompletionOption[];
+	subcommands: CompletionCommand[];
+};
+
+/** The first line of a description, as a completion menu shows one line. */
+function summary(text: string): string {
+	return text.split("\n")[0].trim();
+}
+
+/** The options of `cmd` that its help shows. Options with only a short flag are left out. */
+function completionOptions(cmd: Command): CompletionOption[] {
+	return cmd.options
+		.filter((option) => !option.hidden && option.long)
+		.map((option) => ({
+			long: option.long!,
+			short: option.short,
+			description: summary(option.description),
+			takesValue: option.required || option.optional,
+		}));
+}
+
+/** `cmd` and the commands under it that its help shows, as the completion scripts list them. */
+export function completionTree(cmd: Command): CompletionCommand {
+	return {
+		name: cmd.name(),
+		aliases: cmd.aliases(),
+		description: summary(cmd.description()),
+		options: completionOptions(cmd),
+		subcommands: cmd.commands.filter((sub) => !(sub as any)._hidden).map(completionTree),
+	};
+}
+
+// Commander adds --help to every command, and `help` to the program, outside `options` and `commands`.
+const HELP_OPTION: CompletionOption = { long: "--help", description: "Display help for command", takesValue: false };
+
+/**
+ * `tree` with the program's `help` command, which commander leaves out of `commands`. `help` takes
+ * the name or alias of a command, so the commands complete after it as if they were its subcommands.
+ */
+function withHelpCommand(tree: CompletionCommand): CompletionCommand {
+	const help: CompletionCommand = {
+		name: "help",
+		aliases: [],
+		description: "Display help for command",
+		options: [],
+		subcommands: tree.subcommands.map((command) => ({ ...command, options: [], subcommands: [] })),
+	};
+	return { ...tree, subcommands: [...tree.subcommands, help] };
+}
+
+function globalOptions(root: CompletionCommand): CompletionOption[] {
+	return [HELP_OPTION, ...root.options];
+}
+
+/**
+ * The flags, long and short, whose next word is their value, so the scripts leave the value out
+ * of the command words. A flag that takes a value in one command but not in another is left out,
+ * as it cannot be told which.
+ */
+function valueFlags(root: CompletionCommand): string[] {
+	const options = [
+		HELP_OPTION,
+		...[root, ...completionNodes(root).map((node) => node.command)].flatMap((c) => c.options),
+	];
+	const flagsOf = (option: CompletionOption) => [option.long, ...(option.short ? [option.short] : [])];
+	const plain = new Set(options.filter((option) => !option.takesValue).flatMap(flagsOf));
+	const valued = options.filter((option) => option.takesValue).flatMap(flagsOf);
+	return [...new Set(valued)].filter((flag) => !plain.has(flag)).sort();
+}
+
+/** A command below the program, with the commands above it, the program left out. */
+type CompletionNode = { path: CompletionCommand[]; command: CompletionCommand };
+
+/** Every command below `root`, at any depth, parents first. */
+function completionNodes(root: CompletionCommand, path: CompletionCommand[] = []): CompletionNode[] {
+	return root.subcommands.flatMap((command) => [{ path, command }, ...completionNodes(command, [...path, command])]);
+}
+
+/** Every way to type the command words of `path`, with names or aliases, separated by spaces. */
+function typedPaths(path: CompletionCommand[]): string[] {
+	return path.reduce<string[]>(
+		(typed, command) =>
+			typed.flatMap((prefix) =>
+				[command.name, ...command.aliases].map((word) => `${prefix}${prefix ? " " : ""}${word}`),
+			),
+		[""],
+	);
+}
+
+/**
+ * A shell `case` pattern for the command words typed so far. A command with subcommands matches
+ * only exactly. A command without matches with any words after it too, as the values of its
+ * options are words as well.
+ */
+function pathPattern(node: CompletionNode): string {
+	const typed = typedPaths([...node.path, node.command]);
+	const leaf = node.command.subcommands.length === 0;
+	return typed
+		.flatMap((words) => (leaf ? [shellQuote(words), `${shellQuote(`${words} `)}*`] : [shellQuote(words)]))
+		.join("|");
+}
+
+/** `text` in single quotes, for bash and zsh. */
+function shellQuote(text: string): string {
+	return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+/** `text` in single quotes, for fish, where a backslash escapes a quote or another backslash. */
+function fishQuote(text: string): string {
+	return `'${text.replace(/[\\']/g, "\\$&")}'`;
+}
+
+const INSTALL_NOTE = "# Generated from the commands of this version of the CLI. To install:";
 
 /**
  * Generate bash completion script
  */
-function generateBashCompletion(): string {
-	return `#!/usr/bin/env bash
-
-# Bash completion for signaloid-cli
-# To install:
-#   signaloid-cli completion bash > ~/.bash_completion.d/signaloid-cli
-#   source ~/.bash_completion.d/signaloid-cli
-
-_signaloid_cli_completion() {
-    local cur prev words cword
-    _init_completion || return
-
-    local commands="init auth health builds tasks buckets files repos keys cores drives plot samples subscriptions users webhooks github completion help"
-    local global_opts="--help --version --debug --json --verbosity"
-
-    # Subcommands for each command
-    local auth_cmds="login whoami logout"
-    local builds_cmds="list create:source create:repo get status output-urls output watch cancel delete"
-    local tasks_cmds="create list get status output-urls output cancel delete watch"
-    local cores_cmds="list get create update delete"
-    local repos_cmds="list get connect update disconnect builds"
-    local buckets_cmds="list get create delete"
-    local files_cmds="list upload download delete"
-    local keys_cmds="list create delete"
-    local drives_cmds="list get create update delete"
-    local samples_cmds="from-value-id from-ux-string"
-    local plot_cmds="ux-string value-id"
-    local webhooks_cmds="list create delete"
-    local subscriptions_cmds="get"
-    local users_cmds="me update logs logout-all"
-    local github_cmds="login logout status"
-    local init_cmds="web-app"
-    local completion_cmds="bash zsh fish"
-
-    case "\${words[1]}" in
-        auth)
-            COMPREPLY=( \$(compgen -W "\$auth_cmds \$global_opts" -- "\$cur") )
-            ;;
-        builds)
-            COMPREPLY=( \$(compgen -W "\$builds_cmds \$global_opts" -- "\$cur") )
-            ;;
-        tasks)
-            COMPREPLY=( \$(compgen -W "\$tasks_cmds \$global_opts" -- "\$cur") )
-            ;;
-        cores)
-            COMPREPLY=( \$(compgen -W "\$cores_cmds \$global_opts" -- "\$cur") )
-            ;;
-        repos)
-            COMPREPLY=( \$(compgen -W "\$repos_cmds \$global_opts" -- "\$cur") )
-            ;;
-        buckets)
-            COMPREPLY=( \$(compgen -W "\$buckets_cmds \$global_opts" -- "\$cur") )
-            ;;
-        files)
-            COMPREPLY=( \$(compgen -W "\$files_cmds \$global_opts" -- "\$cur") )
-            ;;
-        keys)
-            COMPREPLY=( \$(compgen -W "\$keys_cmds \$global_opts" -- "\$cur") )
-            ;;
-        drives)
-            COMPREPLY=( \$(compgen -W "\$drives_cmds \$global_opts" -- "\$cur") )
-            ;;
-        samples)
-            COMPREPLY=( \$(compgen -W "\$samples_cmds \$global_opts" -- "\$cur") )
-            ;;
-        plot)
-            COMPREPLY=( \$(compgen -W "\$plot_cmds \$global_opts" -- "\$cur") )
-            ;;
-        webhooks)
-            COMPREPLY=( \$(compgen -W "\$webhooks_cmds \$global_opts" -- "\$cur") )
-            ;;
-        subscriptions)
-            COMPREPLY=( \$(compgen -W "\$subscriptions_cmds \$global_opts" -- "\$cur") )
-            ;;
-        users)
-            COMPREPLY=( \$(compgen -W "\$users_cmds \$global_opts" -- "\$cur") )
-            ;;
-        github)
-            COMPREPLY=( \$(compgen -W "\$github_cmds \$global_opts" -- "\$cur") )
-            ;;
-        init)
-            COMPREPLY=( \$(compgen -W "\$init_cmds \$global_opts" -- "\$cur") )
-            ;;
-        completion)
-            COMPREPLY=( \$(compgen -W "\$completion_cmds \$global_opts" -- "\$cur") )
-            ;;
-        *)
-            COMPREPLY=( \$(compgen -W "\$commands \$global_opts" -- "\$cur") )
-            ;;
-    esac
+export function generateBashCompletion(tree: CompletionCommand): string {
+	const root = withHelpCommand(tree);
+	const words = (list: string[]) => shellQuote(list.join(" "));
+	// What follows a command, which is its subcommands, if any, then its options.
+	const candidates = (command: CompletionCommand) =>
+		words([...command.subcommands.map((sub) => sub.name), ...command.options.map((option) => option.long)]);
+	return [
+		"#!/usr/bin/env bash",
+		"",
+		"# Bash completion for signaloid-cli",
+		INSTALL_NOTE,
+		"#   signaloid-cli completion bash > ~/.bash_completion.d/signaloid-cli",
+		"#   source ~/.bash_completion.d/signaloid-cli",
+		"",
+		"_signaloid_cli_completion() {",
+		"    local cur prev words cword",
+		"    # -n := keeps subcommands such as create:source, and --flag=value, in one word each.",
+		"    _init_completion -n := || return",
+		"",
+		"    # The command words typed before the current one, options and their values left out.",
+		`    local value_flags=${shellQuote(` ${valueFlags(root).join(" ")} `)}`,
+		"    local typed='' i",
+		"    for (( i = 1; i < cword; i++ )); do",
+		"        if [[ ${words[i]} == -* ]]; then",
+		'            [[ $value_flags == *" ${words[i]} "* ]] && (( i++ ))',
+		"        else",
+		'            typed+="${typed:+ }${words[i]}"',
+		"        fi",
+		"    done",
+		"",
+		`    local global_opts=${words(globalOptions(root).map((option) => option.long))}`,
+		"    local candidates=''",
+		'    case "$typed" in',
+		`        '') candidates=${words(root.subcommands.map((command) => command.name))} ;;`,
+		...completionNodes(root).map(
+			(node) => `        ${pathPattern(node)}) candidates=${candidates(node.command)} ;;`,
+		),
+		"    esac",
+		'    COMPREPLY=( $(compgen -W "$candidates $global_opts" -- "$cur") )',
+		'    __ltrim_colon_completions "$cur"',
+		"}",
+		"",
+		"complete -F _signaloid_cli_completion signaloid-cli",
+	].join("\n");
 }
 
-complete -F _signaloid_cli_completion signaloid-cli
-`;
+/** A `name:description` entry for zsh's `_describe`, where a colon in the name must be escaped. */
+function zshEntry(name: string, description: string): string {
+	return shellQuote(`${name.replace(/:/g, "\\:")}:${description}`);
+}
+
+function zshEntries(variable: string, entries: string[], indent: string): string {
+	return `${indent}${variable}=(${entries.map((entry) => `\n${indent}    ${entry}`).join("")}\n${indent})`;
+}
+
+/** The zsh lines that offer the subcommands and options of `command`, and `extraOptions`. */
+function zshCandidates(command: CompletionCommand, extraOptions: CompletionOption[], indent: string): string[] {
+	const options = [...command.options, ...extraOptions];
+	return [
+		zshEntries(
+			"subcmds",
+			command.subcommands.map((sub) => zshEntry(sub.name, sub.description)),
+			indent,
+		),
+		zshEntries(
+			"opts",
+			options.map((option) => zshEntry(option.long, option.description)),
+			indent,
+		),
+	];
 }
 
 /**
  * Generate zsh completion script
  */
-function generateZshCompletion(): string {
-	return `#compdef signaloid-cli
-
-# Zsh completion for signaloid-cli
-# To install:
-#   signaloid-cli completion zsh > /usr/local/share/zsh/site-functions/_signaloid-cli
-#   Add /usr/local/share/zsh/site-functions to fpath in ~/.zshrc
-
-_signaloid_cli() {
-    local -a commands
-    commands=(
-        'init:Initialize a new Signaloid project'
-        'auth:Authenticate with Signaloid Cloud Compute Engine'
-        'health:Check API health and connectivity'
-        'builds:Create and manage source code builds'
-        'tasks:Create and manage execution tasks'
-        'buckets:Manage cloud storage buckets'
-        'files:Upload, download, and manage files in cloud storage'
-        'repos:Connect and manage code repositories'
-        'keys:Create and manage API keys for authentication'
-        'cores:Manage computation cores and configurations'
-        'drives:Manage virtual drives and data sources'
-        'plot:Generate plots and visualizations from data'
-        'samples:Retrieve statistical samples from task outputs'
-        'subscriptions:View account subscriptions'
-        'users:View and manage user account information'
-        'webhooks:Configure webhooks for event notifications'
-        'github:Connect and manage GitHub integration'
-        'completion:Generate shell completion scripts'
-        'help:Display help for command'
-    )
-
-    local -a global_opts
-    global_opts=(
-        '--help[Show help for command]'
-        '--version[Output the version number]'
-        '--debug[Output extra debugging]'
-        '--json[Machine-readable JSON output]'
-        '--verbosity[Output verbosity level\: 0=silent, 1=errors only, 2=full]:n'
-    )
-
-    _arguments -C \
-        $global_opts \
-        '1: :->cmds' \
-        '*:: :->args'
-
-    case $state in
-        cmds)
-            _describe 'command' commands
-            ;;
-        args)
-            case $words[1] in
-                auth)
-                    local -a auth_cmds
-                    auth_cmds=(
-                        'login:Login via API key or email/password'
-                        'whoami:Show current identity'
-                        'logout:Clear local auth and sign out'
-                    )
-                    _describe 'auth command' auth_cmds
-                    ;;
-                builds)
-                    local -a builds_cmds
-                    builds_cmds=(
-                        'list:List builds'
-                        'create\:source:Create a build from a local source file'
-                        'create\:repo:Create a build from a repository'
-                        'get:Get a single build'
-                        'status:Get build status'
-                        'output-urls:Print URLs to build outputs'
-                        'output:Print build output'
-                        'watch:Wait for completion and print outputs'
-                        'cancel:Cancel a running build'
-                        'delete:Delete a build'
-                    )
-                    _describe 'builds command' builds_cmds
-                    ;;
-                tasks)
-                    local -a tasks_cmds
-                    tasks_cmds=(
-                        'create:Create a task from a build'
-                        'list:List tasks'
-                        'get:Get one task'
-                        'status:Get task status'
-                        'output-urls:Print URLs to task outputs'
-                        'output:Download task output as text'
-                        'cancel:Cancel a running task'
-                        'delete:Delete a task'
-                        'watch:Wait for task to reach a terminal state'
-                    )
-                    _describe 'tasks command' tasks_cmds
-                    ;;
-                cores)
-                    local -a cores_cmds
-                    cores_cmds=(
-                        'list:List available cores'
-                        'get:Get details of a specific core'
-                        'create:Create a new custom core configuration'
-                        'update:Update an existing core configuration'
-                        'delete:Delete a custom core'
-                    )
-                    _describe 'cores command' cores_cmds
-                    ;;
-                repos)
-                    local -a repos_cmds
-                    repos_cmds=(
-                        'list:List repositories'
-                        'get:Get a repository by ID'
-                        'connect:Connect a repository'
-                        'update:Update repository metadata'
-                        'disconnect:Disconnect a repository'
-                        'builds:List builds for a repository'
-                    )
-                    _describe 'repos command' repos_cmds
-                    ;;
-                init)
-                    local -a init_cmds
-                    init_cmds=(
-                        'web-app:Creates application structure'
-                    )
-                    _describe 'init command' init_cmds
-                    ;;
-                completion)
-                    local -a completion_cmds
-                    completion_cmds=(
-                        'bash:Generate bash completion script'
-                        'zsh:Generate zsh completion script'
-                        'fish:Generate fish completion script'
-                    )
-                    _describe 'completion command' completion_cmds
-                    ;;
-            esac
-            ;;
-    esac
+export function generateZshCompletion(tree: CompletionCommand): string {
+	const root = withHelpCommand(tree);
+	const global = globalOptions(root);
+	return [
+		"#compdef signaloid-cli",
+		"",
+		"# Zsh completion for signaloid-cli",
+		INSTALL_NOTE,
+		"#   signaloid-cli completion zsh > /usr/local/share/zsh/site-functions/_signaloid-cli",
+		"#   Add /usr/local/share/zsh/site-functions to fpath in ~/.zshrc",
+		"",
+		"_signaloid_cli() {",
+		"    # The command words typed before the current one, options and their values left out.",
+		`    local -a value_flags=(${valueFlags(root).map(shellQuote).join(" ")})`,
+		"    local -a typed_words",
+		"    local i",
+		"    for (( i = 2; i < CURRENT; i++ )); do",
+		"        if [[ $words[i] == -* ]]; then",
+		"            (( ${value_flags[(Ie)$words[i]]} )) && (( i++ ))",
+		"        else",
+		"            typed_words+=($words[i])",
+		"        fi",
+		"    done",
+		'    local typed="${(j: :)typed_words}"',
+		"",
+		"    local -a subcmds opts",
+		'    case "$typed" in',
+		"        ('')",
+		...zshCandidates(
+			root,
+			global.filter((option) => !root.options.includes(option)),
+			"            ",
+		),
+		"            ;;",
+		...completionNodes(root).flatMap((node) => [
+			`        (${pathPattern(node)})`,
+			...zshCandidates(node.command, global, "            "),
+			"            ;;",
+		]),
+		"    esac",
+		"",
+		"    if [[ $PREFIX == -* ]]; then",
+		"        _describe -t options 'option' opts",
+		"    else",
+		"        _describe -t commands 'command' subcmds",
+		"    fi",
+		"}",
+		"",
+		'_signaloid_cli "$@"',
+	].join("\n");
 }
 
-_signaloid_cli "$@"
-`;
+/** A fish condition that the command words typed so far are `path`, or with `prefix`, start with it. */
+function fishCondition(path: CompletionCommand[], prefix: boolean): string {
+	const alternatives = path.map((command) => ` '${[command.name, ...command.aliases].join("|")}'`).join("");
+	return `"__signaloid_cli_path ${prefix ? "--prefix" : "--exact"}${alternatives}"`;
+}
+
+function fishOptionLine(option: CompletionOption, condition?: string): string {
+	return [
+		"complete -c signaloid-cli",
+		...(condition ? [`-n ${condition}`] : []),
+		`-l ${option.long.slice(2)}`,
+		...(option.takesValue ? ["-r"] : []),
+		`-d ${fishQuote(option.description)}`,
+	].join(" ");
 }
 
 /**
  * Generate fish completion script
  */
-function generateFishCompletion(): string {
-	return `# Fish completion for signaloid-cli
-# To install:
-#   signaloid-cli completion fish > ~/.config/fish/completions/signaloid-cli.fish
-
-# Global options
-complete -c signaloid-cli -l help -d 'Show help for command'
-complete -c signaloid-cli -l version -d 'Output the version number'
-complete -c signaloid-cli -l debug -d 'Output extra debugging'
-complete -c signaloid-cli -l json -d 'Machine-readable JSON output'
-complete -c signaloid-cli -l verbosity -d 'Output verbosity level: 0=silent, 1=errors only, 2=full'
-
-# Main commands
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a init -d 'Initialize a new Signaloid project'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a auth -d 'Authenticate with Signaloid Cloud Compute Engine'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a health -d 'Check API health and connectivity'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a builds -d 'Create and manage source code builds'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a tasks -d 'Create and manage execution tasks'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a buckets -d 'Manage cloud storage buckets'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a files -d 'Upload, download, and manage files'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a repos -d 'Connect and manage code repositories'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a keys -d 'Create and manage API keys'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a cores -d 'Manage computation cores and configurations'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a drives -d 'Manage virtual drives and data sources'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a plot -d 'Generate plots and visualizations'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a samples -d 'Retrieve statistical samples'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a subscriptions -d 'View account subscriptions'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a users -d 'View and manage user information'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a webhooks -d 'Configure webhooks for events'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a github -d 'Connect and manage GitHub integration'
-complete -c signaloid-cli -f -n '__fish_use_subcommand' -a completion -d 'Generate shell completion scripts'
-
-# auth subcommands
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from auth' -a login -d 'Login via API key or email/password'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from auth' -a whoami -d 'Show current identity'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from auth' -a logout -d 'Clear local auth and sign out'
-
-# builds subcommands
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a list -d 'List builds'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a 'create:source' -d 'Create build from local source'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a 'create:repo' -d 'Create build from repository'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a get -d 'Get a single build'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a status -d 'Get build status'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a output -d 'Print build output'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a watch -d 'Wait for completion'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a cancel -d 'Cancel a running build'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from builds' -a delete -d 'Delete a build'
-
-# tasks subcommands
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a create -d 'Create a task from a build'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a list -d 'List tasks'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a get -d 'Get one task'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a status -d 'Get task status'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a output -d 'Download task output'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a cancel -d 'Cancel a running task'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a delete -d 'Delete a task'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from tasks' -a watch -d 'Wait for completion'
-
-# cores subcommands
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from cores' -a list -d 'List available cores'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from cores' -a get -d 'Get core details'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from cores' -a create -d 'Create custom core'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from cores' -a update -d 'Update core configuration'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from cores' -a delete -d 'Delete custom core'
-
-# repos subcommands
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from repos' -a list -d 'List repositories'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from repos' -a get -d 'Get repository by ID'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from repos' -a connect -d 'Connect a repository'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from repos' -a update -d 'Update repository metadata'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from repos' -a disconnect -d 'Disconnect a repository'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from repos' -a builds -d 'List repository builds'
-
-# init subcommands
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from init' -a web-app -d 'Create application structure'
-
-# completion subcommands
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from completion' -a bash -d 'Generate bash completion'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from completion' -a zsh -d 'Generate zsh completion'
-complete -c signaloid-cli -f -n '__fish_seen_subcommand_from completion' -a fish -d 'Generate fish completion'
-`;
+export function generateFishCompletion(tree: CompletionCommand): string {
+	const root = withHelpCommand(tree);
+	const subcommandLines = (path: CompletionCommand[], commands: CompletionCommand[]) =>
+		commands.map(
+			(command) =>
+				`complete -c signaloid-cli -f -n ${fishCondition(path, false)} -a ${fishQuote(command.name)} -d ${fishQuote(command.description)}`,
+		);
+	return [
+		"# Fish completion for signaloid-cli",
+		INSTALL_NOTE,
+		"#   signaloid-cli completion fish > ~/.config/fish/completions/signaloid-cli.fish",
+		"",
+		"# The flags whose next word is their value.",
+		`set -g __signaloid_cli_value_flags ${valueFlags(root).map(fishQuote).join(" ")}`,
+		"",
+		"# True when the command words typed after signaloid-cli, options and their values left out,",
+		"# are the arguments, or with --prefix start with them. Each argument is a name|alias|...",
+		"# alternation.",
+		"function __signaloid_cli_path",
+		"    set -l mode $argv[1]",
+		"    set -e argv[1]",
+		"    set -l words (commandline -opc)",
+		"    set -e words[1]",
+		"    set -l typed",
+		"    set -l skip 0",
+		"    for word in $words",
+		"        if test $skip -eq 1",
+		"            set skip 0",
+		"        else if string match -q -- '-*' $word",
+		"            contains -- $word $__signaloid_cli_value_flags; and set skip 1",
+		"        else",
+		"            set -a typed $word",
+		"        end",
+		"    end",
+		"    if test $mode = --exact",
+		"        test (count $typed) -eq (count $argv); or return 1",
+		"    else",
+		"        test (count $typed) -ge (count $argv); or return 1",
+		"    end",
+		"    # A counter, not seq, as BSD seq counts down from 1 for seq 0.",
+		"    set -l i 1",
+		"    while test $i -le (count $argv)",
+		'        string match -q -r -- "^($argv[$i])\\$" $typed[$i]; or return 1',
+		"        set i (math $i + 1)",
+		"    end",
+		"end",
+		"",
+		"# Global options",
+		...globalOptions(root).map((option) => fishOptionLine(option)),
+		"",
+		"# Commands",
+		...subcommandLines([], root.subcommands),
+		...completionNodes(root).flatMap(({ path, command }) => {
+			const commandPath = [...path, command];
+			const leaf = command.subcommands.length === 0;
+			const lines = [
+				...subcommandLines(commandPath, command.subcommands),
+				...command.options.map((option) => fishOptionLine(option, fishCondition(commandPath, leaf))),
+			];
+			return lines.length ? ["", `# ${commandPath.map((c) => c.name).join(" ")}`, ...lines] : [];
+		}),
+	].join("\n");
 }

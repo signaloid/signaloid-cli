@@ -50,10 +50,37 @@ const makeProgram = () => {
 	return program;
 };
 
+// Usage errors set process.exitCode, which would leak into later tests.
+afterEach(() => {
+	process.exitCode = undefined;
+});
+
 describe("samples CLI", () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
 		exitCode = undefined;
+	});
+
+	it("from-ux-string with neither --ux-string nor --file is a usage error and sends no request", async () => {
+		await makeProgram().parseAsync(["node", "x", "samples", "from-ux-string"]);
+		expect(process.exitCode).toBe(2);
+		expect(mockSamplesAPI.getSamplesFromUx).not.toHaveBeenCalled();
+	});
+
+	it("rejects --format table, as samples are JSON only", async () => {
+		await expect(
+			makeProgram().parseAsync([
+				"node",
+				"x",
+				"samples",
+				"from-ux-string",
+				"--ux-string",
+				"1.0Ux",
+				"--format",
+				"table",
+			]),
+		).rejects.toMatchObject({ code: "commander.invalidArgument" });
+		expect(mockSamplesAPI.getSamplesFromUx).not.toHaveBeenCalled();
 	});
 
 	it("get with required flags (deprecated params)", async () => {

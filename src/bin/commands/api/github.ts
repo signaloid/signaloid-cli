@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { oneOf } from "../../utils/validation";
 import { createSpinner } from "../../utils/spinner";
 import { loadConfig } from "../../utils/config";
 import { makeClient } from "../../utils/sdk";
@@ -13,6 +14,8 @@ async function resolveUserId(explicitUserId?: string) {
 	const me = await client.users.me();
 	return me.id || me.userID || me.UserID; // tolerate casing variants
 }
+
+const PROXY_METHODS = ["GET", "POST", "PUT", "DELETE"] as const;
 
 /**
  * Registers the 'github' command and subcommands for managing GitHub integration.
@@ -30,7 +33,7 @@ async function resolveUserId(explicitUserId?: string) {
  * @example
  * ```
  * signaloid-cli github status
- * signaloid-cli github connect --username myusername --token ghp_abc123
+ * signaloid-cli github connect --token <oauth-authorization-code>
  * signaloid-cli github disconnect
  * ```
  */
@@ -98,14 +101,18 @@ export default function github(program: Command) {
 	cmd.command("proxy")
 		.description("Proxy a GitHub API request via Signaloid")
 		.requiredOption("--path <path>", "GitHub API path, e.g. 'user/repos' or 'repos/owner/name/branches'")
-		.option("--method <m>", "HTTP method (GET|POST|PUT|DELETE)", "GET")
+		.option(
+			"--method <m>",
+			"HTTP method (GET|POST|PUT|DELETE)",
+			oneOf(PROXY_METHODS, (v) => v.toUpperCase()),
+			"GET",
+		)
 		.action(async (opts) => {
 			const pathArg = String(opts.path);
 			const spinner = createSpinner(`Proxying ${opts.method} ${pathArg} ...`);
 			try {
 				const client = makeClient(await loadConfig());
-				const method = String(opts.method || "GET").toUpperCase() as "GET" | "POST" | "PUT" | "DELETE";
-				const res = await client.github.proxyRequest(pathArg, method);
+				const res = await client.github.proxyRequest(pathArg, opts.method as (typeof PROXY_METHODS)[number]);
 				spinner.succeed();
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {

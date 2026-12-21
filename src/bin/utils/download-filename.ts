@@ -2,23 +2,21 @@ import path from "path";
 
 /**
  * Picks the filename for a download, preferring what the Signaloid Cloud Compute Engine says.
- * Falls back to the object key in the URL, then to the caller's name.
+ * Falls back to the caller's name, then to the object key in the URL, which can be opaque,
+ * then to `download.bin`.
  */
-export function resolveDownloadFilename(headers: Headers, url: string, fallback: string): string {
-	const fromHeader = filenameFromContentDisposition(headers.get("content-disposition"));
-	if (fromHeader) {
-		return fromHeader;
-	}
-
-	const fromUrl = filenameFromUrl(url);
-	if (fromUrl) {
-		return fromUrl;
-	}
-
-	return fallback;
+export function resolveDownloadFilename(
+	headers: Headers | undefined,
+	url: string | undefined,
+	fallback: string | null,
+): string {
+	return (
+		filenameFromHeaders(headers) ?? fallback ?? (url === undefined ? null : filenameFromUrl(url)) ?? "download.bin"
+	);
 }
 
-function filenameFromContentDisposition(header: string | null): string | null {
+function filenameFromHeaders(headers: Headers | undefined): string | null {
+	const header = headers?.get("content-disposition");
 	if (!header) {
 		return null;
 	}
@@ -50,7 +48,7 @@ function filenameFromUrl(url: string): string | null {
 }
 
 /** Strips any directory part so a server value cannot escape the output directory. */
-function safeBasename(value: string): string | null {
+export function safeBasename(value: string): string | null {
 	const base = path.basename(value.replace(/\\/g, "/").trim());
 	if (base === "" || base === "." || base === "..") {
 		return null;
