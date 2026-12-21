@@ -1,5 +1,5 @@
 import { Command, InvalidArgumentError, Option } from "commander";
-import type { UserPatchRemovableField } from "@signaloid/scce-sdk";
+import type { UserLogSource, UserPatchRemovableField } from "@signaloid/scce-sdk";
 import { createSpinner } from "../../utils/spinner";
 import { loadConfig } from "../../utils/config";
 import { makeClient } from "../../utils/sdk";
@@ -12,11 +12,27 @@ import {
 	finishListingSpinner,
 	fetchWithPagination,
 	limitHelp,
+	ListingResult,
 	OutputFormat,
+	PaginationOptions,
+	parseColumns,
+	printResumeHint,
+	formatOption,
 } from "../../utils/output";
 import { printData } from "../../utils/verbosity";
 import { usageError } from "../../utils/exit-codes";
-import { parseTrueFalse } from "../../utils/validation";
+import { oneOf, parseTrueFalse } from "../../utils/validation";
+
+const LOG_SOURCES: readonly UserLogSource[] = ["console", "api", "all"];
+
+/** `--action` takes one or more action names, separated by commas, and can be repeated. */
+function actionNames(value: string, previous: string[] = []): string[] {
+	const names = parseColumns(value) ?? [];
+	if (names.length === 0) {
+		throw new InvalidArgumentError("must name at least one action, such as RepositoryConnect");
+	}
+	return [...previous, ...names];
+}
 
 const REMOVABLE_FIELDS: readonly UserPatchRemovableField[] = ["Editor_Execution_DataSources", "Editor_Execution_Core"];
 
@@ -46,7 +62,8 @@ function toEpochMs(iso?: string): number | undefined {
  * Available subcommands:
  * - me: Get current authenticated user information
  * - update: Update current user's profile (role, industry, sharing of anonymized compiled code, preferences)
- * - logs: Fetch activity logs for the current user
+ * - logs: Fetch activity logs for the current user: account events, API calls, or both
+ * - log-actions: List the action names that logs entries have and that `logs --action` takes
  * - logout-all: Invalidate all sessions for a specific user
  *
  * @param program - The Commander program instance to register commands with
@@ -57,6 +74,9 @@ function toEpochMs(iso?: string): number | undefined {
  * signaloid-cli users update --pref Editor_Theme=dark --role engineering
  * signaloid-cli users update --share-anonymized-ir true
  * signaloid-cli users logs --from 2025-01-01T00:00:00Z --to 2025-12-31T23:59:59Z
+ * signaloid-cli users logs --action RepositoryConnect --from 2026-11-10T00:00:00Z
+ * signaloid-cli users logs --source api --key-id 3f9c0a7e1b2d4c5f8a6e9d0b1c2a3f4e
+ * signaloid-cli users log-actions
  * signaloid-cli users logout-all --user-id user-123
  * ```
  */
@@ -68,7 +88,7 @@ export default function users(program: Command) {
 	// signaloid-cli users me
 	cmd.command("me")
 		.description("View current authenticated user information")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Fetching user...");
 			try {
@@ -91,7 +111,7 @@ export default function users(program: Command) {
 	// signaloid-cli users customization
 	cmd.command("customization")
 		.description("View user customization (organizations, atomic networks)")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Fetching customization...");
 			try {
@@ -153,7 +173,7 @@ export default function users(program: Command) {
 			"--share-anonymized-ir <true|false>",
 			"Share anonymized compiled code with us (true or false, users without an organization only)",
 		)
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const shareAnonymizedIR =
 				opts.shareAnonymizedIr === undefined ? undefined : parseTrueFalse(opts.shareAnonymizedIr);
@@ -232,7 +252,8 @@ export default function users(program: Command) {
 			}
 		});
 
-	// signaloid-cli users logs [--from <iso>] [--to <iso>] [--count <n>] [--limit <n>] [--cursor <cursor>]
+	// signaloid-cli users logs [--from <iso>] [--to <iso>] [--source <source>] [--action <names>] [--key-id <id>] [--format <json|csv>]
+	//   [--count <n>] [--limit <n>] [--cursor <cursor>]
 	// Fetches logs for the CURRENT user (use logout-all for a specific user by ID), newest first.
 	addPaginationOptions(cmd.command("logs"), {
 		limitHelp: limitHelp(100, 10_000),
@@ -241,29 +262,63 @@ export default function users(program: Command) {
 		.description("Fetch activity logs for the current user")
 		.option("--from <iso>", "From timestamp (ISO)")
 		.option("--to <iso>", "To timestamp (ISO)")
-		// Kept so scripts that pass it still work. Logs are always shown as JSON.
-		.addOption(new Option("--format <type>").hideHelp())
+		.addOption(
+			new Option(
+				"--source <source>",
+				"Which logs to search: console (account events), api (API calls) or all. Default: console, unless --action or --key-id is given",
+			).choices(LOG_SOURCES),
+		)
+		.option(
+			"--action <names>",
+			"Only entries with these action names, comma-separated or repeated, such as RepositoryConnect. See `users log-actions`",
+			actionNames,
+		)
+		.option("--key-id <id>", "Only API calls made with the API key of this KeyID, as `keys list` shows it")
+		.option(
+			"--format <type>",
+			"Output format: json or csv",
+			oneOf(["json", "csv"] as const, (v) => v.toLowerCase()),
+			"json",
+		)
 		.action(async (opts) => {
 			const spinner = createSpinner("Fetching logs...");
 			try {
 				const client = makeClient(await loadConfig());
 				const me = await client.users.me();
 
-				const startTime = toEpochMs(opts.from);
-				const endTime = toEpochMs(opts.to);
+				const filters = {
+					startTime: toEpochMs(opts.from),
+					endTime: toEpochMs(opts.to),
+					source: opts.source,
+					action: opts.action,
+					keyId: opts.keyId,
+				};
+				if (opts.format === "csv") {
+					const result = await fetchLogsCsv(
+						(query) => client.users.getLogsCsv(me.UserID, { ...query, ...filters }),
+						opts,
+					);
+					// Reports a stall on stderr and sets a non-zero exit code. The rows read so far still print.
+					finishListingSpinner(spinner, result);
+					printData(result.csv.endsWith("\r\n") ? result.csv.slice(0, -2) : result.csv);
+					// A CSV has no room for the cursor, so it goes to stderr, as for a table.
+					printResumeHint(result.next);
+					return;
+				}
 				const result = await fetchWithPagination(
-					(query) => client.users.getLogs(me.UserID, { ...query, startTime, endTime }),
+					(query) => client.users.getLogs(me.UserID, { ...query, ...filters }),
 					"logs",
 					opts,
 				);
 				finishListingSpinner(spinner, result);
 
 				// The fields besides the entries keep their names from the API: `totalResults`
-				// counts the entries shown.
+				// counts the entries shown, and `filters` says what the API searched, after its defaults.
 				const output = {
 					logs: result.items,
 					...result.next,
 					queryTimeRange: result.lastPage?.queryTimeRange,
+					filters: result.lastPage?.filters,
 					totalResults: result.items.length,
 				};
 				printData(JSON.stringify(output, null, 2));
@@ -273,11 +328,27 @@ export default function users(program: Command) {
 			}
 		});
 
+	// signaloid-cli users log-actions
+	cmd.command("log-actions")
+		.description("List the action names of the activity logs, which `users logs --action` takes")
+		.action(async () => {
+			const spinner = createSpinner("Fetching log actions...");
+			try {
+				const client = makeClient(await loadConfig());
+				const res = await client.users.getLogActions();
+				spinner.succeed();
+				printData(JSON.stringify(res, null, 2));
+			} catch (e: any) {
+				spinner.fail("Failed to fetch log actions");
+				await handleCliError(e);
+			}
+		});
+
 	// signaloid-cli users logout-all <userId>
 	cmd.command("logout-all")
 		.description("Invalidate all sessions for a user")
 		.requiredOption("--user-id <id>", "User ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Logging out all sessions...");
 			try {
@@ -296,4 +367,53 @@ export default function users(program: Command) {
 				await handleCliError(e);
 			}
 		});
+}
+
+type CsvPage = { csv: string; cursor?: string };
+
+/**
+ * The CSV pages of the logs joined into one CSV, with the header row once, then the rows of
+ * each page. Each page goes through fetchWithPagination() as a listing page whose items are its
+ * rows, so CSV pages, stops at `count`, and handles a stall as JSON does.
+ */
+export async function fetchLogsCsv(
+	fetchPage: (query: { cursor?: string; limit?: number }) => Promise<CsvPage>,
+	options: PaginationOptions,
+): Promise<ListingResult<string> & { csv: string }> {
+	let header = "";
+	const result = await fetchWithPagination<string>(
+		async ({ cursor, limit }) => {
+			const page = await fetchPage({ cursor, limit });
+			// Every page repeats the header row, which the joined CSV has once.
+			const [head = "", ...rows] = csvRecords(page.csv);
+			header ||= head;
+			// Only `Links.Next.Cursor` is read. The other fields are there to fill the type.
+			const Links = { First: { Href: "" }, ...(page.cursor && { Next: { Href: "", Cursor: page.cursor } }) };
+			return { Rows: rows, Pagination: { Limit: limit ?? rows.length, Links } };
+		},
+		"Rows",
+		{ ...options, continuationKey: false },
+	);
+	return { ...result, csv: header + result.items.join("") };
+}
+
+/**
+ * The records of a CSV, each ending in CRLF, so records of several CSVs join. A record ends at
+ * CRLF, as RFC 4180 has it, or at a bare LF, which gets CRLF in its place. The last record gets
+ * CRLF if it had no line end. A line break inside a quoted cell stays in its record as it was.
+ */
+export function csvRecords(csv: string): string[] {
+	const records: string[] = [];
+	let start = 0;
+	let quoted = false;
+	for (let index = 0; index < csv.length; index++) {
+		if (csv[index] === '"') quoted = !quoted;
+		else if (!quoted && csv[index] === "\n") {
+			const end = csv[index - 1] === "\r" ? index - 1 : index;
+			records.push(`${csv.slice(start, end)}\r\n`);
+			start = index + 1;
+		}
+	}
+	if (start < csv.length) records.push(`${csv.slice(start)}\r\n`);
+	return records;
 }

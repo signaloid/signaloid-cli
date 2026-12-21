@@ -15,6 +15,7 @@ import {
 	parseColumns,
 	showAvailableColumns,
 	addPaginationOptions,
+	formatOption,
 } from "../../utils/output";
 import { loadJsonIfPath, parseKeyVals } from "../../utils/params";
 import { makeClient } from "../../utils/sdk";
@@ -24,7 +25,7 @@ import { printData } from "../../utils/verbosity";
 import { MAX_DURATION_HELP, parseMaxDuration, parsePositiveInt } from "../../utils/validation";
 import { describeFinalStatus, INTERNAL_ERROR_STOP_REASON } from "../../utils/stop-reason";
 import { suggestAnonymizedIRSharing } from "../../utils/anonymized-ir-sharing";
-import { EXIT_CODES } from "../../utils/exit-codes";
+import { EXIT_CODES, usageError } from "../../utils/exit-codes";
 
 const TERMINAL_TASK_STATES = new Set(["completed", "cancelled", "stopped"]);
 
@@ -70,7 +71,10 @@ export default function tasks(program: Command) {
 		.option("--params-file <file>", "JSON file with CreateTaskRequest")
 		.option("--param <k=v...>", "Inline param (repeatable)", (v, prev: string[]) => (prev ? [...prev, v] : [v]), [])
 		.option("--max-duration <sec>", MAX_DURATION_HELP, parseMaxDuration)
-		.option("--public", "Create a public task (accessible without authentication)")
+		.option(
+			"--public",
+			"Create a task on a public build, without authentication. It mounts only the build's default data sources",
+		)
 		.action(async (opts) => {
 			const spinner = createSpinner("Creating task...");
 			try {
@@ -93,10 +97,23 @@ export default function tasks(program: Command) {
 				}
 				if (opts.maxDuration !== undefined) payload.MaxDurationSeconds = opts.maxDuration;
 
+				// A public task runs as the build's owner, so the API refuses data sources from the caller.
+				if (opts.public && payload.DataSources != null) {
+					spinner.fail("Task creation failed");
+					return usageError(
+						"A public task mounts only the build's default data sources. Remove DataSources from --params-file, or create the task without --public.",
+					);
+				}
+
 				const buildId = String(opts.buildId);
-				const res = opts.public
-					? await client.tasks.createPublicTask(buildId, payload)
-					: await client.tasks.createTask(buildId, payload);
+				let res;
+				if (opts.public) {
+					// DataSources is null or absent here; drop it so the payload fits CreatePublicTaskRequest.
+					const { DataSources: _dataSources, ...publicPayload } = payload;
+					res = await client.tasks.createPublicTask(buildId, publicPayload);
+				} else {
+					res = await client.tasks.createTask(buildId, payload);
+				}
 
 				spinner.succeed(res.message || (opts.public ? "Public task created" : "Task created"));
 				printData(JSON.stringify(res, null, 2));
@@ -114,12 +131,12 @@ export default function tasks(program: Command) {
 		.description("List tasks")
 		.option(
 			"--status <s...>",
-			"Filter by status (Accepted|Initialising|In Progress|Completed|Cancelled|Stopped). Repeatable: --status Completed --status Cancelled",
+			"Filter by status (Accepted|Initialising|Rescheduled|In Progress|Completed|Cancelled|Stopped). Repeatable: --status Completed --status Cancelled",
 		)
 		.option("--from <iso>", "From timestamp (ISO)")
 		.option("--to <iso>", "To timestamp (ISO)")
 		.option("--summary", "Return summary rows (TaskID/Owner/CreatedAt) instead of expanded tasks")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -162,7 +179,7 @@ export default function tasks(program: Command) {
 		.description("Get one task")
 		.requiredOption("--task-id <id>", "Task ID")
 		.option("--public", "Fetch a public task without authentication scoping")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const taskId = String(opts.taskId);
 			const spinner = createSpinner("Fetching task...");
@@ -228,7 +245,7 @@ export default function tasks(program: Command) {
 		.requiredOption("--task-id <id>", "Task ID")
 		.option("--stream <stdout|stderr>", "Which stream to fetch", "stdout")
 		.option("--skip-cache", "Bypass the server-side output cache and read fresh from S3", false)
-		.option("--out <dir>", "Path to save file")
+		.option("--out <file>", "Path of the file to save the output to")
 		.action(async (opts) => {
 			const taskId = String(opts.taskId);
 			const spinner = createSpinner("Downloading output...");

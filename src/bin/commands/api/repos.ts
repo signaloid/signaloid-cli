@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { loadConfig } from "../../utils/config";
-import { handleCliError } from "../../utils/error-handler";
+import { errorMessageOf, handleCliError } from "../../utils/error-handler";
+import { oneOf } from "../../utils/validation";
 import { addLearnMore, useGhStyleHelp } from "../../utils/help-formatter";
 import {
 	createCustomTable,
@@ -13,12 +14,15 @@ import {
 	parseColumns,
 	showAvailableColumns,
 	addPaginationOptions,
+	formatOption,
 } from "../../utils/output";
 import { makeClient } from "../../utils/sdk";
 import { createSpinner } from "../../utils/spinner";
 import { printData, printError } from "../../utils/verbosity";
-import { EXIT_CODES } from "../../utils/exit-codes";
+import { EXIT_CODES, usageError } from "../../utils/exit-codes";
 import { warnIfDeprecatingCore } from "../../utils/core-deprecation";
+
+const parseRemovableField = oneOf(["DataSources", "Core", "TraceVariables"] as const);
 
 /**
  * Registers the 'repos' command and subcommands for managing code repositories.
@@ -55,7 +59,7 @@ export default function repos(program: Command) {
 	// signaloid-cli repos list
 	addPaginationOptions(cmd.command("list"), { startKey: false })
 		.description("List repositories")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -94,7 +98,7 @@ export default function repos(program: Command) {
 	cmd.command("get")
 		.description("Get a repository by ID")
 		.requiredOption("--repo-id <id>", "Repo ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const repoId = String(opts.repoId);
 			const spinner = createSpinner("Fetching repository...");
@@ -120,7 +124,7 @@ export default function repos(program: Command) {
 		.description("Check if a repository is already connected by URL and branch")
 		.requiredOption("--url <gitUrl>", "Remote repository URL")
 		.requiredOption("--branch <name>", "Branch name")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Looking up repository...");
 			try {
@@ -259,49 +263,45 @@ export default function repos(program: Command) {
 		.option(
 			"--remove <field>",
 			"Field to clear on the repository (repeatable). Allowed: DataSources, Core, TraceVariables",
-			(value: string, previous: string[] = []) => {
-				const allowed = ["DataSources", "Core", "TraceVariables"];
-				if (!allowed.includes(value)) {
-					throw new Error(`--remove must be one of: ${allowed.join(", ")}`);
-				}
-				return previous.concat([value]);
-			},
+			(value: string, previous: string[] = []) => [...previous, parseRemovableField(value)],
 		)
 		.action(async (opts) => {
 			const repoId = String(opts.repoId);
+			const patch: Record<string, any> = {};
+			if (typeof opts.remoteUrl === "string") patch.RemoteURL = opts.remoteUrl;
+			if (typeof opts.commit === "string") patch.Commit = opts.commit;
+			if (typeof opts.branch === "string") patch.Branch = opts.branch;
+			if (typeof opts.dir === "string") patch.BuildDirectory = opts.dir;
+			if (typeof opts.args === "string") patch.Arguments = opts.args;
+			if (typeof opts.coreId === "string") patch.Core = opts.coreId;
+			const jsonFields = [
+				["--trace-variables", opts.traceVariables, "TraceVariables"],
+				["--data-sources", opts.dataSources, "DataSources"],
+			] as const;
+			for (const [flag, value, field] of jsonFields) {
+				if (typeof value !== "string") continue;
+				try {
+					patch[field] = JSON.parse(value);
+				} catch (parseErr) {
+					printError(`Invalid ${flag} JSON: ${errorMessageOf(parseErr)}`);
+					process.exitCode = EXIT_CODES.ERROR;
+					return;
+				}
+			}
+
+			// Checked on what would be sent, so a new field option cannot miss these checks.
+			const removeFields: string[] = opts.remove ?? [];
+			const hasFields = Object.keys(patch).length > 0;
+			if (removeFields.length > 0 && hasFields) {
+				return usageError("Cannot combine --remove with other update fields in the same request.");
+			}
+			if (removeFields.length === 0 && !hasFields) {
+				return usageError("Provide at least one field to update, or --remove.");
+			}
+
 			const spinner = createSpinner("Updating repository...");
 			try {
 				const client = makeClient(await loadConfig());
-
-				const patch: Record<string, any> = {};
-				if (typeof opts.remoteUrl === "string") patch.RemoteURL = opts.remoteUrl;
-				if (typeof opts.commit === "string") patch.Commit = opts.commit;
-				if (typeof opts.branch === "string") patch.Branch = opts.branch;
-				if (typeof opts.dir === "string") patch.BuildDirectory = opts.dir;
-				if (typeof opts.args === "string") patch.Arguments = opts.args;
-				if (typeof opts.coreId === "string") patch.Core = opts.coreId;
-				if (typeof opts.traceVariables === "string") {
-					try {
-						patch.TraceVariables = JSON.parse(opts.traceVariables);
-					} catch (parseErr) {
-						spinner.fail("Invalid --trace-variables JSON");
-						throw parseErr;
-					}
-				}
-				if (typeof opts.dataSources === "string") {
-					try {
-						patch.DataSources = JSON.parse(opts.dataSources);
-					} catch (parseErr) {
-						spinner.fail("Invalid --data-sources JSON");
-						throw parseErr;
-					}
-				}
-
-				const removeFields: string[] = Array.isArray(opts.remove) ? opts.remove : [];
-				if (removeFields.length > 0 && Object.keys(patch).length > 0) {
-					spinner.fail("Cannot combine --remove with other update fields in the same request");
-					process.exit(EXIT_CODES.USAGE);
-				}
 
 				const res = await client.repositories.update(
 					repoId,

@@ -3,6 +3,7 @@ import { execa } from "execa";
 import fs from "fs/promises";
 import inquirer from "inquirer";
 import { createSpinner } from "../utils/spinner";
+import { EXIT_CODES } from "../utils/exit-codes";
 import path from "path";
 import { randomUUID } from "crypto";
 
@@ -111,9 +112,16 @@ async function installDependencies(projectDir: string): Promise<boolean> {
 			chalk.yellow("\nThis might be due to missing authentication for a private GitHub package registry."),
 		);
 
-		// Reuse the existing GitHub login utility
+		// Reuse the existing GitHub login utility. The project already exists here, so a
+		// cancelled token prompt is a failed install, not a cancelled command: the caller still
+		// writes the API key and reports the missing dependencies.
 		if (!loginResult.token) {
-			loginResult = await loginAndGetToken(projectDir);
+			try {
+				loginResult = await loginAndGetToken(projectDir);
+			} catch (e: any) {
+				if (e?.name !== "ExitPromptError") throw e;
+				return false;
+			}
 		}
 		if (!loginResult.success) {
 			console.error(chalk.red("Login failed. Please try again or configure npm manually."));
@@ -182,7 +190,12 @@ export async function createDemo(
 	outputDir: string,
 	jsonOutputPath?: string,
 	jsonInputPath?: string,
-) {
+): Promise<boolean> {
+	// Returns whether the project was created. Failures also set exit code 1.
+	const fail = () => {
+		process.exitCode = EXIT_CODES.ERROR;
+		return false;
+	};
 	let appDetails;
 	let inputs: InputConfig[] = [];
 
@@ -211,7 +224,7 @@ export async function createDemo(
 		} catch (error: any) {
 			jsonSpinner.fail("Failed to read JSON configuration file.");
 			console.error(chalk.red(error.message));
-			return;
+			return fail();
 		}
 	} else {
 		// --- Run Interactive Wizard to get repo details ---
@@ -239,7 +252,7 @@ export async function createDemo(
 
 		if (!overwrite) {
 			console.log(chalk.yellow("Project creation cancelled."));
-			return;
+			return false;
 		}
 
 		const deleteSpinner = createSpinner(`Deleting existing directory '${projectDir}'...`);
@@ -249,14 +262,14 @@ export async function createDemo(
 		} catch (error) {
 			deleteSpinner.fail("Failed to delete existing directory.");
 			console.error(chalk.red("Please delete the directory manually and try again."));
-			return;
+			return fail();
 		}
 	}
 
 	// --- Clone Repository ---
 	const cloned = await cloneRepository(projectDir, REPO_URL_SSH, REPO_URL_HTTPS);
 	if (!cloned) {
-		return;
+		return fail();
 	}
 
 	// --- Continue with the rest of the wizard ---
@@ -306,22 +319,29 @@ export async function createDemo(
 	} catch (error) {
 		fileGenSpinner.fail("Failed to generate configuration files.");
 		console.error(error);
-		return;
+		return fail();
 	}
 
 	// --- Finalize Project ---
 	await customizeTemplate(projectDir, projectName);
 
-	const installed = await installDependencies(projectDir);
-	if (!installed) {
+	const relativeDir = path.relative(process.cwd(), projectDir);
+	// The project exists from here on, so a failed step still returns true: the caller writes
+	// the API key into it. The exit code reports the failure.
+	const incomplete = (problem: string, failedStep: string, fixCommand: string): true => {
+		console.log(chalk.yellow(`\nThe project was created at '${relativeDir}' but ${problem}.`));
 		console.log(
-			chalk.yellow(
-				`\nThe project was created at '${path.relative(process.cwd(), projectDir)}' but its dependencies are missing.`,
-			),
+			chalk.yellow(`Fix the ${failedStep} error above, then run '${fixCommand}' in the project directory.`),
 		);
-		console.log(chalk.yellow("Fix the install error above, then run 'npm install' in the project directory."));
-		return;
+		process.exitCode = EXIT_CODES.ERROR;
+		return true;
+	};
+	if (!(await installDependencies(projectDir))) {
+		return incomplete("its dependencies are missing", "install", "npm install");
 	}
-	await buildDesignSystem(projectDir);
-	await displayFinalInstructions(path.relative(process.cwd(), projectDir));
+	if (!(await buildDesignSystem(projectDir))) {
+		return incomplete("its design system did not build", "build", "npm run build:design-system");
+	}
+	await displayFinalInstructions(relativeDir);
+	return true;
 }

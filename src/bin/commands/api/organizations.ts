@@ -13,6 +13,7 @@ import {
 	limitHelp,
 	OutputFormat,
 	printListing,
+	formatOption,
 } from "../../utils/output";
 import { printData } from "../../utils/verbosity";
 import { usageError } from "../../utils/exit-codes";
@@ -26,7 +27,7 @@ export default function organizations(program: Command) {
 	cmd.command("get")
 		.description("Get organization details")
 		.requiredOption("--org-id <id>", "Organization ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Fetching organization...");
 			try {
@@ -48,16 +49,11 @@ export default function organizations(program: Command) {
 	cmd.command("create")
 		.description("Create a new organization")
 		.requiredOption("--name <name>", "Organization name")
-		.option("--dedicated-instance <name>", "Dedicated instance name")
 		.action(async (opts) => {
 			const spinner = createSpinner("Creating organization...");
 			try {
 				const client = makeClient(await loadConfig());
-				const payload: { Name: string; DedicatedInstanceName?: string } = {
-					Name: opts.name,
-				};
-				if (opts.dedicatedInstance) payload.DedicatedInstanceName = opts.dedicatedInstance;
-				const res = await client.organizations.create(payload);
+				const res = await client.organizations.create({ Name: opts.name });
 				spinner.succeed(res.message || "Organization created");
 				printData(JSON.stringify(res, null, 2));
 			} catch (e: any) {
@@ -71,7 +67,7 @@ export default function organizations(program: Command) {
 		.requiredOption("--org-id <id>", "Organization ID")
 		.option("--name <name>", "New organization name")
 		.option("--share-anonymized-ir <true|false>", "Share anonymized compiled code with us (true or false)")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const payload: Partial<UpdateOrganizationRequest> = {};
 			if (typeof opts.name === "string") payload.Name = opts.name;

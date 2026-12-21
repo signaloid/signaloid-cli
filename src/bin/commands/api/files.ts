@@ -5,7 +5,8 @@ import path from "node:path";
 import { loadConfig } from "../../utils/config";
 import { makeClient } from "../../utils/sdk";
 import { toBuffer } from "../../utils/binary";
-import { ensureDir, webReadableToBuffer, writeBinary } from "../../utils/fsx";
+import { fileExistsError, isDirectory, pathExists, webReadableToBuffer, writeFileInto } from "../../utils/fsx";
+import { resolveDownloadFilename, safeBasename } from "../../utils/download-filename";
 import {
 	OutputFormat,
 	createCustomTable,
@@ -17,6 +18,7 @@ import {
 	printListingTable,
 	addPaginationOptions,
 	limitHelp,
+	formatOption,
 } from "../../utils/output";
 import { FileItem } from "@signaloid/scce-sdk";
 import { handleCliError } from "../../utils/error-handler";
@@ -45,7 +47,8 @@ import { usageError } from "../../utils/exit-codes";
  * signaloid-cli files list --path datasets/
  * signaloid-cli files get --path datasets/myfile.csv
  * signaloid-cli files upload --path datasets/data.csv --from ./data.csv
- * signaloid-cli files download --path datasets/data.csv --out ./downloads
+ * signaloid-cli files download --path datasets/data.csv
+ * signaloid-cli files download --path datasets/data.csv --out ./local.csv
  * signaloid-cli files mkdir --path datasets/newfolder/
  * signaloid-cli files delete --path datasets/old-file.csv
  * ```
@@ -59,7 +62,7 @@ export default function files(program: Command) {
 		.alias("ls")
 		.description("List files (optionally under a path)")
 		.option("--path <p>", "Directory path (e.g., 'datasets/' )")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -113,42 +116,59 @@ export default function files(program: Command) {
 
 	cmd.command("download")
 		.description("Download a file by path")
-		.requiredOption("--path <path>", "Path")
-		.option("--out <dir>", "Output directory", "./downloads")
-		.option("--name <filename>", "Save as filename (defaults to last segment)")
+		.requiredOption("--path <path>", "Remote file path")
+		.option(
+			"--out <path>",
+			"Local destination: an existing directory, or a file path whose directory exists (default: current directory)",
+		)
+		.option("--name <filename>", "Save as filename inside the destination directory (defaults to last segment)")
+		.option("--force", "Replace an existing file even when its name was not given with --out or --name")
 		.action(async (opts) => {
 			const p = String(opts.path);
+
+			// Resolve the destination before downloading, like cp: never create directories.
+			let target: DownloadTarget;
+			try {
+				target = await resolveDownloadTarget(opts.out, opts.name);
+			} catch (e: any) {
+				return usageError(e.message);
+			}
+
 			const spinner = createSpinner("Downloading...");
 			try {
 				const client = makeClient(await loadConfig());
 
 				const raw = await client.files.get(p, true);
 				const resp = JSON.parse(String(raw)) as FileItem;
-				let fileBuf: Buffer;
-				let suggestedNameFromHeaders: string | undefined;
+				// A name the user gave replaces an existing file, as cp does. One the user did not give does not.
+				const overwrite = target.file !== undefined || Boolean(opts.force);
 
-				if (resp && typeof resp === "object" && "DownloadURL" in resp && typeof resp.DownloadURL === "string") {
-					const url = resp.DownloadURL;
-					const r = await fetch(url, { method: "GET" });
-					if (!r.ok || !r.body) {
-						throw new Error(`Fetch failed with status ${r.status} ${r.statusText}`);
-					}
-
-					const cd = r.headers.get("content-disposition") || "";
-					const m = cd.match(/filename\*=UTF-8''([^;]+)|filename="?([^"]+)"?/i);
-					if (m) suggestedNameFromHeaders = decodeURIComponent((m[1] || m[2] || "").trim());
-
-					fileBuf = await webReadableToBuffer(r.body);
-				} else {
-					fileBuf = await toBuffer(resp);
+				const url =
+					resp && typeof resp === "object" && typeof resp.DownloadURL === "string"
+						? resp.DownloadURL
+						: undefined;
+				const r = url === undefined ? undefined : await fetch(url, { method: "GET" });
+				if (r && (!r.ok || !r.body)) {
+					throw new Error(`Fetch failed with status ${r.status} ${r.statusText}`);
 				}
 
-				const outDir = path.resolve(opts.out || `.${path.sep}`);
-				await ensureDir(outDir);
+				const fileName = target.file ?? resolveDownloadFilename(r?.headers, url, safeBasename(p));
+				const dest = path.join(target.dir, fileName);
+				// Checked before the body is read, so a download that cannot be saved is not fetched in full.
+				const refusal = (await isDirectory(dest))
+					? new Error(`Cannot save over the directory ${dest}. Choose another name with --name or --out.`)
+					: !overwrite && (await pathExists(dest))
+						? fileExistsError(dest, NAME_FLAGS)
+						: undefined;
+				if (refusal) {
+					await r?.body?.cancel();
+					throw refusal;
+				}
 
-				const base = opts.name || suggestedNameFromHeaders || path.basename(p) || "download.bin";
-
-				const savedPath = await writeBinary(outDir, base, fileBuf);
+				const fileBuf = r ? await webReadableToBuffer(r.body!) : await toBuffer(resp);
+				const savedPath = await writeFileInto(target.dir, fileName, fileBuf, { overwrite }).catch((e) => {
+					throw e?.code === "EEXIST" ? fileExistsError(dest, NAME_FLAGS) : e;
+				});
 
 				spinner.succeed("Saved 1 file");
 				printData(JSON.stringify([savedPath], null, 2));
@@ -167,22 +187,16 @@ export default function files(program: Command) {
 			if (opts.from !== undefined && opts.text !== undefined) {
 				return usageError("Use either --from or --text, not both.");
 			}
+			if (!opts.from && !opts.text) {
+				return usageError("Provide --from <localFile> or --text <string>.");
+			}
 
 			const spinner = createSpinner("Uploading...");
 			try {
-				if (!opts.from && !opts.text) {
-					throw new Error("Provide --from <localFile> or --text <string>");
-				}
 				const client = makeClient(await loadConfig());
 
-				let content: File | Blob | ArrayBuffer | string;
-				if (opts.text) {
-					content = String(opts.text);
-				} else {
-					const abs = path.resolve(String(opts.from));
-					const buf = await fs.readFile(abs);
-					content = new Uint8Array(buf).buffer;
-				}
+				// The SDK takes a Buffer as it is (from @signaloid/scce-sdk 6.3.0).
+				const content = opts.text ? String(opts.text) : await fs.readFile(path.resolve(String(opts.from)));
 
 				const res = await client.files.upload(opts.path, content);
 				spinner.succeed(res.message || "File uploaded");
@@ -238,4 +252,46 @@ export default function files(program: Command) {
 				await handleCliError(e);
 			}
 		});
+}
+
+type DownloadTarget = { dir: string; file?: string };
+
+const NAME_FLAGS = "--name or --out";
+
+/**
+ * Resolves where `files download` writes, following cp semantics. Directories are never created.
+ * - no `--out`: the current working directory
+ * - `--out` is an existing directory: write into it
+ * - otherwise `--out` is the destination file path, and its parent directory must already exist
+ * `file` is the name to save as, when `--out` or `--name` gives one.
+ * `dir` is the real path, as the kernel resolves it: `link/..` is the parent of the symlink's
+ * target, not the current directory, which normalizing `link/..` as text would give.
+ */
+async function resolveDownloadTarget(out?: string, name?: string): Promise<DownloadTarget> {
+	if (name !== undefined && safeBasename(name) !== name) {
+		throw new Error(`--name takes a file name without directories, not '${name}'.`);
+	}
+	if (out === undefined) {
+		return { dir: process.cwd(), file: name };
+	}
+
+	// Check the paths as given, not normalized, so that `missing/..` fails as it does in the shell.
+	if (await isDirectory(out)) {
+		return { dir: await fs.realpath(out), file: name };
+	}
+	if (/[\\/]$/.test(out)) {
+		throw new Error(`Not an existing directory: ${out}`);
+	}
+	if (name !== undefined) {
+		throw new Error(`--name requires --out to be an existing directory; '${out}' is not a directory.`);
+	}
+
+	const file = path.basename(out);
+	if (safeBasename(file) !== file) {
+		throw new Error(`--out needs a file name or an existing directory, not '${out}'.`);
+	}
+	if (!(await isDirectory(path.dirname(out)))) {
+		throw new Error(`Directory does not exist: ${path.dirname(out)}`);
+	}
+	return { dir: await fs.realpath(path.dirname(out)), file };
 }

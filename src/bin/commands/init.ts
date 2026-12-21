@@ -32,13 +32,14 @@ export default function (program: Command) {
 	addLearnMore(initDemo, "https://docs.signaloid.io/docs/api/signaloid-cli/intro");
 	initDemo
 		.command("web-app")
-		.description("Creates application structure ")
+		.description("Create a Signaloid web application project from the template")
 		.option("--json-output <path>", "Output configuration to a JSON file")
 		.option("--json-input <path>", "Read configuration from a JSON file")
 		.action(async (options: { jsonOutput?: string; jsonInput?: string }) => {
 			const hasAuth = await checkGithubAuth();
 			if (!hasAuth) {
 				console.log(chalk.red("Aborting project initialization due to failed GitHub authentication."));
+				process.exitCode = EXIT_CODES.AUTH;
 				return;
 			}
 			const { apiKey } = await inquirer.prompt<{ apiKey: string }>([
@@ -55,10 +56,15 @@ export default function (program: Command) {
 				},
 			]);
 			const validateionSpinner = createSpinner("Validating API key...");
-			const isValid = await validateApiKey(apiKey);
-			if (!isValid) {
+			const keyCheck = await validateApiKey(apiKey);
+			if (keyCheck === "unverified") {
+				validateionSpinner.fail("Could not validate the API key.");
+				process.exitCode = EXIT_CODES.ERROR;
+				return;
+			} else if (keyCheck === "invalid") {
 				validateionSpinner.fail("Invalid API key.");
 				console.log(chalk.red("Please create a valid API key and try again."));
+				process.exitCode = EXIT_CODES.AUTH;
 				return;
 			} else {
 				validateionSpinner.succeed("API key is valid.");
@@ -85,7 +91,9 @@ export default function (program: Command) {
 					},
 				},
 			]);
-			await createDemo(name, outputDir, options.jsonOutput, options.jsonInput);
+			if (!(await createDemo(name, outputDir, options.jsonOutput, options.jsonInput))) {
+				return;
+			}
 
 			const projectPath = path.join(outputDir, name);
 			const envFiles = [
@@ -106,6 +114,7 @@ export default function (program: Command) {
 			} catch (error) {
 				// The spinner (if used) should be failed here.
 				console.error("Failed to update environment files.");
+				process.exitCode = EXIT_CODES.ERROR;
 			}
 		});
 

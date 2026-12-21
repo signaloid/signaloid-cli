@@ -13,6 +13,7 @@ import {
 	printListingTable,
 	parseColumns,
 	showAvailableColumns,
+	formatOption,
 } from "../../utils/output";
 import { makeClient } from "../../utils/sdk";
 import { validateApiKey } from "../../utils/validate-api-key";
@@ -53,7 +54,7 @@ export function keyIdFromApiKey(apiKey: string): string | undefined {
  * ```
  * signaloid-cli keys list
  * signaloid-cli keys create --name "My API Key" --valid-until 2025-12-31T23:59:59Z
- * signaloid-cli keys revoke --key-id key-123
+ * signaloid-cli keys delete --key-id key-123
  * ```
  */
 export default function keys(program: Command) {
@@ -67,7 +68,7 @@ export default function keys(program: Command) {
 		startKey: false,
 	})
 		.description("List API keys")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -84,8 +85,9 @@ export default function keys(program: Command) {
 
 				finishListingSpinner(spinner, result);
 
+				// As in every other listing, --columns applies only with --format table.
 				const selectedColumns = parseColumns(opts.columns);
-				const format = (selectedColumns ? "table" : opts.format || "json") as OutputFormat;
+				const format = opts.format as OutputFormat;
 				if (format === "json") {
 					printListing("Keys", result);
 				} else {
@@ -267,8 +269,12 @@ export default function keys(program: Command) {
 		.action(async (opts) => {
 			const spinner = createSpinner("Validating API key...");
 			try {
-				const isValid = await validateApiKey(String(opts.apiKey));
-				if (!isValid) {
+				const keyCheck = await validateApiKey(String(opts.apiKey));
+				if (keyCheck === "unverified") {
+					// validateApiKey has printed the error.
+					spinner.fail("Could not validate the API key.");
+					process.exitCode = EXIT_CODES.ERROR;
+				} else if (keyCheck === "invalid") {
 					spinner.fail("Invalid API key.");
 					printError(
 						chalk.red(

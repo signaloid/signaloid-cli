@@ -119,9 +119,28 @@ describe("auth commands", () => {
 			);
 		});
 
-		it("does not save a rejected API key", async () => {
+		it("does not save a rejected API key, and exits with the auth code", async () => {
 			mockClient.users.me.mockRejectedValueOnce(new Error("Unauthorized"));
 			await expect(program.parseAsync(["node", "x", "auth", "login", "--api-key", "scce_bad"])).rejects.toThrow(
+				"Process exited with code 3",
+			);
+			expect(saveConfig).not.toHaveBeenCalled();
+		});
+
+		it("exits with the general error code when login fails for a reason other than credentials", async () => {
+			mockClient.users.me.mockRejectedValueOnce(new Error("socket hang up"));
+			await expect(program.parseAsync(["node", "x", "auth", "login", "--api-key", "scce_any"])).rejects.toThrow(
+				"Process exited with code 1",
+			);
+		});
+
+		it.each<[string, object]>([
+			["a 503", { code: "API_SERVER_ERROR", status: 503, message: "Service Unavailable" }],
+			["throttling", { code: "API_TOO_MANY_REQUESTS", status: 429, gatewayCode: "Throttled" }],
+			["an unknown endpoint", { code: "API_FORBIDDEN", status: 403, gatewayCode: "RouteNotFound" }],
+		])("exits with the general error code for %s, not the auth code", async (_label, failure) => {
+			mockClient.users.me.mockRejectedValueOnce(Object.assign(new Error("failed"), failure));
+			await expect(program.parseAsync(["node", "x", "auth", "login", "--api-key", "scce_any"])).rejects.toThrow(
 				"Process exited with code 1",
 			);
 			expect(saveConfig).not.toHaveBeenCalled();

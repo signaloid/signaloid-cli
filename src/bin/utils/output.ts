@@ -3,6 +3,7 @@ import chalk from "chalk";
 import { ERROR_CODES, SdkError, paginate } from "@signaloid/scce-sdk";
 import type { PageCursor, PaginatedResponse, PaginationQueryParams } from "@signaloid/scce-sdk";
 import { Command, Option } from "commander";
+import { parseTableOrJson } from "./validation";
 import { printData, printError, printInfo } from "./verbosity";
 import { parsePositiveInt } from "./validation";
 import { EXIT_CODES } from "./exit-codes";
@@ -13,6 +14,11 @@ export type OutputFormat = "json" | "table";
 /** `--limit` help for a listing whose page size is `defaultSize` by default, and at most `max`. */
 export function limitHelp(defaultSize: number, max = 100): string {
 	return `Items per request, at most ${max} (default ${defaultSize})`;
+}
+
+/** The --format option of commands that print JSON (the default) or a table. */
+export function formatOption(): Option {
+	return new Option("--format <type>", "Output format: table|json").argParser(parseTableOrJson).default("json");
 }
 
 /**
@@ -153,8 +159,13 @@ export function printListingTable<T>(
 	columns?: string[] | null,
 ) {
 	printData(createCustomTable(resource, result.items, columns));
-	if (result.next.Cursor) printInfo(`More items: --cursor ${result.next.Cursor}`);
-	else if (result.next.ContinuationKey) printInfo(`More items: --start-key ${result.next.ContinuationKey}`);
+	printResumeHint(result.next);
+}
+
+/** Tells on stderr how to resume a listing whose output has no room for the cursor. On the last page, nothing. */
+export function printResumeHint(next: ResumeCursor) {
+	if (next.Cursor) printInfo(`More items: --cursor ${next.Cursor}`);
+	else if (next.ContinuationKey) printInfo(`More items: --start-key ${next.ContinuationKey}`);
 }
 
 /** Prints `paginatedOutput()` as JSON, after the fields of `extra`, such as the parent's ID. */

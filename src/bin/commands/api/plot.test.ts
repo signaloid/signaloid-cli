@@ -77,9 +77,23 @@ const expectedPlotOptions = {
 	yLimMax: 0.75,
 };
 
+// Usage errors set process.exitCode, which would leak into later tests.
+afterEach(() => {
+	process.exitCode = undefined;
+});
+
 describe("plot CLI options", () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
+	});
+
+	it.each([
+		["neither --ux-string nor --file", ["ux-string"]],
+		["--out-file with only --file", ["ux-string", "--file", "payload.json", "--out-file", "plot.png"]],
+	])("ux-string with %s is a usage error and sends no request", async (_case, args) => {
+		await run(args);
+		expect(process.exitCode).toBe(2);
+		expect(mockPlottingAPI.plot).not.toHaveBeenCalled();
 	});
 
 	it("ux-string passes label and numeric limits to plot() as options", async () => {
@@ -111,5 +125,15 @@ describe("plot CLI options", () => {
 		);
 		expect(error?.code).toBe("commander.invalidArgument");
 		expect(mockPlottingAPI.plot).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["ux-string", "--ux-string", "1.0Ux0001"],
+		["value-id", "--task-id", "tsk_1", "--value-id", "v1"],
+	])("%s reports a failed write as an error instead of 'Saved'", async (...args) => {
+		const { writeBinary } = jest.requireMock("../../utils/fsx");
+		writeBinary.mockRejectedValueOnce(new Error("EACCES: permission denied"));
+		await run(args).catch(() => {});
+		expect(jest.mocked(console.error).mock.calls.flat().join(" ")).toContain("EACCES");
 	});
 });

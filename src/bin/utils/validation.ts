@@ -197,3 +197,23 @@ export function parseFiniteNumber(value: string): number {
 	}
 	return n;
 }
+
+/**
+ * Commander parser for the --format option of commands that print JSON or a table. Any other
+ * value is a usage error, rather than quietly printing a table.
+ */
+export const parseTableOrJson = oneOf(["table", "json"] as const, (v) => v.toLowerCase());
+
+/**
+ * Makes a Commander parser that accepts only the given values, so any other value is a usage
+ * error. `normalize` maps the input first, for example to upper case for HTTP methods.
+ */
+export function oneOf<T extends string>(allowed: readonly T[], normalize: (value: string) => string = (v) => v) {
+	return (value: string): T => {
+		const normalized = normalize(value);
+		if (!(allowed as readonly string[]).includes(normalized)) {
+			throw new InvalidArgumentError(`must be one of: ${allowed.join(", ")}`);
+		}
+		return normalized as T;
+	};
+}

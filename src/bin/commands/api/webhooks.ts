@@ -17,6 +17,7 @@ import {
 	printListingTable,
 	parseColumns,
 	showAvailableColumns,
+	formatOption,
 } from "../../utils/output";
 import { printData } from "../../utils/verbosity";
 import type {
@@ -104,7 +105,7 @@ function resolveStatusFlag(opts: { status?: string; active?: boolean; disabled?:
  * ```
  * signaloid-cli webhooks list
  * signaloid-cli webhooks get --webhook-id webhook-123
- * signaloid-cli webhooks create --url https://example.com/webhook --events build.completed,task.completed
+ * signaloid-cli webhooks create --url https://example.com/webhook --events task-status,build-status
  * signaloid-cli webhooks update --webhook-id webhook-123 --status active
  * signaloid-cli webhooks delete --webhook-id webhook-123
  * ```
@@ -119,7 +120,7 @@ export default function webhooks(program: Command) {
 		startKey: false,
 	})
 		.description("List configured webhooks")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			if (opts.columns === "help") {
@@ -149,7 +150,7 @@ export default function webhooks(program: Command) {
 	cmd.command("get")
 		.description("Get details of a specific webhook")
 		.requiredOption("--webhook-id <id>", "Webhook ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const id = String(opts.webhookId);
 			const spinner = createSpinner("Fetching webhook...");
@@ -178,7 +179,7 @@ export default function webhooks(program: Command) {
 		.option("--description <text>", "Optional description")
 		.option("--status <active|disabled>", "Set status after create")
 		.option("--payload-file <json>", "Optional JSON payload to merge (advanced)")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Creating webhook...");
 			// The Secret is never returned again, so once the webhook exists it is printed even
@@ -235,7 +236,7 @@ export default function webhooks(program: Command) {
 		.option("--active", "Shortcut for --status active")
 		.option("--disabled", "Shortcut for --status disabled")
 		.option("--payload-file <json>", "Optional JSON payload to merge (advanced)")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const id = String(opts.webhookId);
 			const spinner = createSpinner("Updating webhook...");
@@ -291,7 +292,7 @@ export default function webhooks(program: Command) {
 
 	cmd.command("stats")
 		.description("View webhook statistics")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const spinner = createSpinner("Computing webhook stats...");
 			try {
@@ -324,7 +325,7 @@ export default function webhooks(program: Command) {
 	cmd.command("enable")
 		.description("Enable a webhook (set status to active)")
 		.requiredOption("--webhook-id <id>", "Webhook ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const id = String(opts.webhookId);
 			const spinner = createSpinner("Enabling webhook...");
@@ -348,7 +349,7 @@ export default function webhooks(program: Command) {
 	cmd.command("disable")
 		.description("Disable a webhook (set status to disabled)")
 		.requiredOption("--webhook-id <id>", "Webhook ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const id = String(opts.webhookId);
 			const spinner = createSpinner("Disabling webhook...");

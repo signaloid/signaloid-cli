@@ -9,7 +9,7 @@ import path from "node:path";
 import { createSpinner, Spinner } from "../../utils/spinner";
 import chalk from "chalk";
 import { loadConfig } from "../../utils/config";
-import { writeBinary } from "../../utils/fsx";
+import { ensureDir, fileExistsError, pathExists, writeBinary } from "../../utils/fsx";
 import { resolveDownloadFilename } from "../../utils/download-filename";
 import { makeClient } from "../../utils/sdk";
 import {
@@ -24,6 +24,7 @@ import {
 	printListingTable,
 	parseColumns,
 	showAvailableColumns,
+	formatOption,
 } from "../../utils/output";
 import { handleCliError } from "../../utils/error-handler";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
@@ -101,7 +102,7 @@ async function waitForBuildStatus(
  * - status: Get the current status of a build
  * - output: Download and display build output
  * - output-urls: Get URLs to build outputs
- * - watch: Wait for build completion and print outputs
+ * - watch: Wait for build completion and print the final status
  * - cancel: Cancel a running build
  * - delete: Delete a build
  *
@@ -136,7 +137,7 @@ export default function builds(program: Command) {
 			"--summary",
 			"Return lightweight build summaries ({BuildID, Owner, CreatedAt}) instead of full details. Allows a much larger page size.",
 		)
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -334,7 +335,7 @@ export default function builds(program: Command) {
 
 	// signaloid-cli builds watch --build-id <buildId>
 	cmd.command("watch")
-		.description("Wait for completion and print outputs")
+		.description("Wait for completion and print the final status")
 		.requiredOption("--build-id <id>", "Build ID")
 		.option("--timeout <sec>", "Timeout in seconds (default 60)", parsePositiveInt)
 		.action(async (opts) => {
@@ -358,7 +359,7 @@ export default function builds(program: Command) {
 	cmd.command("get")
 		.description("Get a single build")
 		.requiredOption("--build-id <id>", "Build ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const buildId = String(opts.buildId);
 			const spinner = createSpinner("Fetching build...");
@@ -514,7 +515,7 @@ export default function builds(program: Command) {
 			}
 		});
 
-	// signaloid-cli builds binary --build-id <buildId> [--out <dir>] [--filename <name>] [--url-only]
+	// signaloid-cli builds binary --build-id <buildId> [--out <dir>] [--filename <name>] [--force] [--url-only]
 	cmd.command("binary")
 		.description("Get download URL for the build binary, or download it with --out")
 		.requiredOption("--build-id <id>", "Build ID")
@@ -523,6 +524,7 @@ export default function builds(program: Command) {
 			"--filename <name>",
 			"Override the saved filename (default: the name the Signaloid Cloud Compute Engine provides)",
 		)
+		.option("--force", "Replace an existing file even when its name was not given with --filename")
 		.option("--url-only", "Print only the presigned URL even when --out is set", false)
 		.action(async (opts) => {
 			const buildId = String(opts.buildId);
@@ -544,23 +546,32 @@ export default function builds(program: Command) {
 
 				const { url } = res;
 				if (!url) {
-					spinner.fail("No binary URL returned by server");
-					return;
+					throw new Error("No binary URL returned by server");
 				}
 
 				spinner.start("Downloading build binary...");
 				const binaryRes = await fetch(url, { method: "GET" });
 				if (!binaryRes.ok) {
-					spinner.fail(`Failed to download binary: HTTP ${binaryRes.status}`);
-					return;
+					throw new Error(`Failed to download binary: HTTP ${binaryRes.status}`);
 				}
-				const buf = Buffer.from(await binaryRes.arrayBuffer());
-				const outDir = path.resolve(String(opts.out));
+				// The real path, so that `link/..` is where the kernel resolves it, not normalized as text.
+				await ensureDir(String(opts.out));
+				const outDir = await fs.realpath(String(opts.out));
 				const fileName = opts.filename
 					? String(opts.filename)
 					: resolveDownloadFilename(binaryRes.headers, url, `${buildId}.bin`);
-				await writeBinary(outDir, fileName, buf);
-				const fullPath = path.join(outDir, fileName);
+				const dest = path.join(outDir, path.basename(fileName));
+				// A name the user gave replaces an existing file, as cp does. One the user did not give does not.
+				const overwrite = Boolean(opts.filename) || Boolean(opts.force);
+				// Checked before the body is read, so a refused download is not fetched in full.
+				if (!overwrite && (await pathExists(dest))) {
+					await binaryRes.body?.cancel();
+					throw fileExistsError(dest, "--filename");
+				}
+				const buf = Buffer.from(await binaryRes.arrayBuffer());
+				const fullPath = await writeBinary(outDir, fileName, buf, { overwrite }).catch((e) => {
+					throw e?.code === "EEXIST" ? fileExistsError(dest, "--filename") : e;
+				});
 				spinner.succeed(`Saved: ${fullPath}`);
 			} catch (e: any) {
 				spinner.fail("Failed to get build binary");

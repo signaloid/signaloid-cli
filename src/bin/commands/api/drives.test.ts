@@ -59,6 +59,11 @@ const makeProgram = () => {
 	return program;
 };
 
+// Usage errors set process.exitCode, which would leak into later tests.
+afterEach(() => {
+	process.exitCode = undefined;
+});
+
 describe("drives CLI", () => {
 	beforeEach(() => {
 		jest.clearAllMocks();
@@ -182,6 +187,32 @@ describe("drives CLI", () => {
 		expect(mockDrivesAPI.update).toHaveBeenCalledWith("drv-4", {
 			DataSources: [{ Object: "DataSource", ResourceID: "b7", ResourceType: "Bucket", Location: "/x" }],
 		});
+	});
+
+	it("update with --ds-file [] clears the data sources", async () => {
+		mockReadFile.mockResolvedValueOnce("[]");
+		const program = makeProgram();
+		await program.parseAsync(["node", "x", "drives", "update", "--drive-id", "drv-6", "--ds-file", "empty.json"]);
+		expect(mockDrivesAPI.update).toHaveBeenCalledWith("drv-6", { DataSources: [] });
+	});
+
+	it("update with nothing to change is a usage error and sends no request", async () => {
+		const program = makeProgram();
+		await program.parseAsync(["node", "x", "drives", "update", "--drive-id", "drv-7"]);
+		expect(process.exitCode).toBe(2);
+		expect(mockDrivesAPI.update).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["ResourceID", { ResourceType: "Bucket", Location: "a" }],
+		["Location", { ResourceID: "bkt1", ResourceType: "Bucket" }],
+	])('rejects a --ds without %s rather than sending "undefined"', async (_field, ds) => {
+		const program = makeProgram();
+		await expect(
+			program.parseAsync(["node", "x", "drives", "create", "--name", "Bad", "--ds", JSON.stringify(ds)]),
+		).rejects.toThrow(/EXIT/);
+		expect(exitCode).toBe(1);
+		expect(mockDrivesAPI.create).not.toHaveBeenCalled();
 	});
 
 	it("delete", async () => {

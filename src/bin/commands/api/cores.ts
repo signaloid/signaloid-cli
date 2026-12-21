@@ -18,6 +18,7 @@ import {
 	createCustomTable,
 	parseColumns,
 	showAvailableColumns,
+	formatOption,
 } from "../../utils/output";
 import { handleCliError } from "../../utils/error-handler";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
@@ -178,7 +179,7 @@ export default function cores(program: Command) {
 		.description("List available cores (defaults to both default and custom cores)")
 		.option("--default", "List only default cores")
 		.option("--custom", "List only custom cores")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -238,7 +239,7 @@ export default function cores(program: Command) {
 	cmd.command("get")
 		.description("Get details of a specific core")
 		.requiredOption("--core-id <id>", "Core ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const id = String(opts.coreId);
 			const spinner = createSpinner("Fetching core...");

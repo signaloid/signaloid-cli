@@ -13,8 +13,10 @@ import {
 	parseColumns,
 	showAvailableColumns,
 	addPaginationOptions,
+	formatOption,
 } from "../../utils/output";
 import { handleCliError } from "../../utils/error-handler";
+import { usageError } from "../../utils/exit-codes";
 import { useGhStyleHelp, addLearnMore } from "../../utils/help-formatter";
 import { printData } from "../../utils/verbosity";
 import type { BucketRequest } from "@signaloid/scce-sdk";
@@ -48,7 +50,7 @@ export default function buckets(program: Command) {
 
 	addPaginationOptions(cmd.command("list"))
 		.description("List buckets")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.option("--columns <cols>", "Columns to display (comma-separated) or 'help' to see available columns")
 		.action(async (opts) => {
 			// Show column help if requested
@@ -86,7 +88,7 @@ export default function buckets(program: Command) {
 	cmd.command("get")
 		.description("Get a bucket by ID")
 		.requiredOption("--bucket-id <id>", "Bucket ID")
-		.option("--format <type>", "Output format: table|json", "json")
+		.addOption(formatOption())
 		.action(async (opts) => {
 			const id = String(opts.bucketId);
 			const spinner = createSpinner("Fetching bucket...");
@@ -145,15 +147,17 @@ export default function buckets(program: Command) {
 		.option("--no-write", "Disable write access (Write)")
 		.action(async (opts) => {
 			const bucketId = String(opts.bucketId);
+			const patch: Record<string, unknown> = {};
+			if (typeof opts.name === "string") patch.Name = opts.name;
+			if (typeof opts.account === "string") patch.Account = opts.account;
+			if (typeof opts.read !== "undefined") patch.Read = !!opts.read;
+			if (typeof opts.write !== "undefined") patch.Write = !!opts.write;
+			if (Object.keys(patch).length === 0) {
+				return usageError("Provide at least one of --name, --account, --read/--no-read, --write/--no-write.");
+			}
 			const spinner = createSpinner("Updating bucket...");
 			try {
 				const client = makeClient(await loadConfig());
-
-				const patch: Record<string, unknown> = {};
-				if (typeof opts.name === "string") patch.Name = opts.name;
-				if (typeof opts.account === "string") patch.Account = opts.account;
-				if (typeof opts.read !== "undefined") patch.Read = !!opts.read;
-				if (typeof opts.write !== "undefined") patch.Write = !!opts.write;
 
 				const res = await client.buckets.update(bucketId, patch as any);
 				spinner.succeed(res.message || "Bucket updated");

@@ -21,9 +21,7 @@ let cachedToken: string | undefined = undefined;
  * @returns A promise that resolves with an object containing the success status and the token.
  */
 export async function loginAndGetToken(outPath: string = process.cwd()): Promise<LoginResult> {
-	if (!cachedToken && !(await promptForToken())) {
-		return { success: false, token: undefined };
-	}
+	await promptForToken();
 	return writeAuthFiles(outPath);
 }
 
@@ -38,52 +36,52 @@ export function hasCachedToken(): boolean {
  * Asks for a GitHub token and caches it for the rest of the run. Writes
  * nothing to disk.
  *
- * @returns The token, or undefined when the user cancelled.
+ * A cancelled prompt (Ctrl+C) is not a failed login: the ExitPromptError
+ * propagates, so the command ends with exit code 0 like any other cancelled prompt.
+ *
+ * @returns The token.
  */
-async function promptForToken(): Promise<string | undefined> {
-	if (!cachedToken) {
-		console.log(
-			chalk.blue(
-				"To clone the private repository and install packages, you need a GitHub Personal Access Token.",
-			),
-		);
-		console.log(chalk.blue("Please create one at https://github.com/settings/tokens with the following scopes:"));
-		console.log(chalk.yellow("- read:packages (for npm)"));
-		console.log(chalk.yellow("- repo (for git clone)"));
-		let token: string;
-		try {
-			const answers = await inquirer.prompt([
-				{
-					type: "password",
-					name: "token",
-					message: "Enter your GitHub Personal Access Token:",
-					mask: "*",
-					validate: (input: string) => {
-						if (!input) {
-							return "Token cannot be empty.";
-						}
-						// ghp_ is a classic PAT, gho_/ghu_/ghs_/ghr_ are OAuth and app
-						// tokens, github_pat_ is fine-grained. GitHub does not promise a
-						// fixed length for any of them, so only check the prefix.
-						const githubTokenRegex = /^(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,})$/;
-						if (!githubTokenRegex.test(input)) {
-							return "Invalid GitHub token format. Please check your token and try again.";
-						}
-						return true;
-					},
-				},
-			]);
-			token = answers.token;
-		} catch (e: any) {
-			if (e?.name === "ExitPromptError") {
-				console.log("\nCancelled.");
-				return undefined;
-			}
-			throw e;
-		}
-		cachedToken = token;
+async function promptForToken(): Promise<string> {
+	if (cachedToken) {
+		return cachedToken;
 	}
-	return cachedToken;
+	console.log(
+		chalk.blue("To clone the private repository and install packages, you need a GitHub Personal Access Token."),
+	);
+	console.log(chalk.blue("Please create one at https://github.com/settings/tokens with the following scopes:"));
+	console.log(chalk.yellow("- read:packages (for npm)"));
+	console.log(chalk.yellow("- repo (for git clone)"));
+	try {
+		const answers = await inquirer.prompt([
+			{
+				type: "password",
+				name: "token",
+				message: "Enter your GitHub Personal Access Token:",
+				mask: "*",
+				validate: (input: string) => {
+					if (!input) {
+						return "Token cannot be empty.";
+					}
+					// ghp_ is a classic PAT, gho_/ghu_/ghs_/ghr_ are OAuth and app
+					// tokens, github_pat_ is fine-grained. GitHub does not promise a
+					// fixed length for any of them, so only check the prefix.
+					const githubTokenRegex = /^(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,})$/;
+					if (!githubTokenRegex.test(input)) {
+						return "Invalid GitHub token format. Please check your token and try again.";
+					}
+					return true;
+				},
+			},
+		]);
+		const token: string = answers.token;
+		cachedToken = token;
+		return token;
+	} catch (e: any) {
+		if (e?.name === "ExitPromptError") {
+			console.log("\nCancelled.");
+		}
+		throw e;
+	}
 }
 
 /**
@@ -188,10 +186,6 @@ export async function checkGithubAuth(): Promise<boolean> {
 
 	if (!hasRepoAccess) {
 		const token = await promptForToken();
-		if (!token) {
-			console.error(chalk.red("GitHub login failed. Please check your token and permissions."));
-			return false;
-		}
 		if (!(await canReadTemplateRepoWithToken(token))) {
 			console.error(chalk.red(`Could not read ${templateRepoSlug} with the provided token.`));
 			console.error(
@@ -211,17 +205,9 @@ export async function checkGithubAuth(): Promise<boolean> {
 		return true;
 	}
 
-	console.log(
-		chalk.yellow("npm cannot read the @signaloid package registry with your current npm configuration."),
-	);
+	console.log(chalk.yellow("npm cannot read the @signaloid package registry with your current npm configuration."));
 	console.log(chalk.yellow("The project's dependencies will not install without a token."));
 
-	const token = await promptForToken();
-	if (!token) {
-		console.error(
-			chalk.red("A GitHub token with the 'read:packages' scope is required to install the dependencies."),
-		);
-		return false;
-	}
+	await promptForToken();
 	return true;
 }
